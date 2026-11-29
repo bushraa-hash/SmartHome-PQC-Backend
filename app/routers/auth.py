@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from fastapi import (
     APIRouter,
     Depends,
@@ -37,6 +38,10 @@ router = APIRouter(
 )
 
 
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 @router.post(
     "/register",
     response_model=UserResponse,
@@ -55,6 +60,7 @@ def register_request(
             detail="Email already registered or pending approval",
         )
 
+    now = _utc_now()
     user = User(
         full_name=user_data.full_name.strip(),
         email=normalized_email,
@@ -62,6 +68,7 @@ def register_request(
         role="pending",
         status="pending",
         is_active=False,
+        requested_at=now,
     )
 
     db.add(user)
@@ -191,6 +198,7 @@ def admin_create_user(
             detail="Email already registered",
         )
 
+    now = _utc_now()
     user = User(
         full_name=user_data.full_name.strip(),
         email=normalized_email,
@@ -198,6 +206,7 @@ def admin_create_user(
         role=user_data.role,
         status="active",
         is_active=True,
+        requested_at=now,
     )
 
     db.add(user)
@@ -231,6 +240,9 @@ def approve_pending_user(
             detail="Only pending requests can be approved",
         )
 
+    if user.requested_at is None:
+        user.requested_at = user.created_at or _utc_now()
+
     user.role = approve_data.role
     user.status = "active"
     user.is_active = True
@@ -262,6 +274,9 @@ def reject_pending_user(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Only pending requests can be rejected",
         )
+
+    if user.requested_at is None:
+        user.requested_at = user.created_at or _utc_now()
 
     user.role = "normal_user"
     user.status = "rejected"
@@ -339,8 +354,17 @@ def update_user_status(
             detail="Cannot activate/deactivate a pending or rejected user",
         )
 
-    user.is_active = status_data.is_active
-    user.status = "active" if status_data.is_active else "disabled"
+    now = _utc_now()
+    if status_data.is_active:
+        if user.status == "disabled" or not user.is_active:
+            user.reactivated_at = now
+        user.is_active = True
+        user.status = "active"
+    else:
+        user.is_active = False
+        user.status = "disabled"
+        user.disabled_at = now
+
     db.commit()
     db.refresh(user)
 
