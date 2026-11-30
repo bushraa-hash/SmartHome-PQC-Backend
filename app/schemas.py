@@ -119,21 +119,14 @@ class UserResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     requested_at: datetime | None = None
+    approved_at: datetime | None = None
+    rejected_at: datetime | None = None
     disabled_at: datetime | None = None
     reactivated_at: datetime | None = None
 
-    @field_serializer("requested_at")
-    def serialize_requested_at(self, value: datetime | None) -> str | None:
+    @field_serializer("requested_at", "approved_at", "rejected_at", "disabled_at", "reactivated_at")
+    def serialize_lifecycle_dates(self, value: datetime | None) -> str | None:
         return _format_utc_z(value) if value is not None else None
-
-    @field_serializer("disabled_at")
-    def serialize_disabled_at(self, value: datetime | None) -> str | None:
-        return _format_utc_z(value) if value is not None else None
-
-    @field_serializer("reactivated_at")
-    def serialize_reactivated_at(self, value: datetime | None) -> str | None:
-        return _format_utc_z(value) if value is not None else None
-
 
 class TokenResponse(BaseModel):
     access_token: str

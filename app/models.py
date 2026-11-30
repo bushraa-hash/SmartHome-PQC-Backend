@@ -65,19 +65,11 @@ class User(Base):
         nullable=False,
         default=lambda: datetime.now(timezone.utc)
     )
-    requested_at = Column(
-        DateTime(timezone=True),
-        nullable=True,
-    )
-    disabled_at = Column(
-        DateTime(timezone=True),
-        nullable=True,
-    )
-    reactivated_at = Column(
-        DateTime(timezone=True),
-        nullable=True,
-    )
-
+    requested_at = Column(DateTime(timezone=True), nullable=True)
+    approved_at = Column(DateTime(timezone=True), nullable=True)
+    rejected_at = Column(DateTime(timezone=True), nullable=True)
+    disabled_at = Column(DateTime(timezone=True), nullable=True)
+    reactivated_at = Column(DateTime(timezone=True), nullable=True)
 
 class SecurityLog(Base):
     __tablename__ = "security_logs"

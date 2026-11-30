@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from fastapi import (
     APIRouter,
+    BackgroundTasks,
     Depends,
     HTTPException,
     status,
@@ -17,7 +18,6 @@ from app.database import get_db
 from app.models import User
 from app.schemas import (
     AdminCreateUser,
-    ApproveUser,
     PasswordChange,
     RoleUpdate,
     StatusUpdate,
@@ -30,6 +30,14 @@ from app.services.audit_service import log_security_event
 from app.services.auth_service import (
     authenticate_user,
     get_user_by_email,
+)
+from app.services.email_service import (
+    send_approval_email,
+    send_deactivation_email,
+    send_deletion_email,
+    send_password_changed_email,
+    send_reactivation_email,
+    send_rejection_email,
 )
 
 router = APIRouter(
@@ -147,6 +155,7 @@ def get_my_profile(
 )
 def change_my_password(
     password_data: PasswordChange,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -164,6 +173,14 @@ def change_my_password(
 
     current_user.hashed_password = hash_password(password_data.new_password)
     db.commit()
+
+    changed_at = _utc_now().isoformat().replace("+00:00", "Z")
+    background_tasks.add_task(
+        send_password_changed_email,
+        to_email=current_user.email,
+        full_name=current_user.full_name,
+        changed_at_utc=changed_at,
+    )
 
     return {"message": "Password updated successfully"}
 
@@ -207,6 +224,7 @@ def admin_create_user(
         status="active",
         is_active=True,
         requested_at=now,
+        approved_at=now,
     )
 
     db.add(user)
@@ -222,7 +240,7 @@ def admin_create_user(
 )
 def approve_pending_user(
     user_id: int,
-    approve_data: ApproveUser,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_admin: User = Depends(require_roles("admin")),
 ):
@@ -240,14 +258,23 @@ def approve_pending_user(
             detail="Only pending requests can be approved",
         )
 
+    now = _utc_now()
     if user.requested_at is None:
-        user.requested_at = user.created_at or _utc_now()
+        user.requested_at = user.created_at or now
 
-    user.role = approve_data.role
+    user.role = "normal_user"
     user.status = "active"
     user.is_active = True
+    user.approved_at = now
     db.commit()
     db.refresh(user)
+
+    background_tasks.add_task(
+        send_approval_email,
+        to_email=user.email,
+        full_name=user.full_name,
+        role=user.role,
+    )
 
     return user
 
@@ -258,6 +285,7 @@ def approve_pending_user(
 )
 def reject_pending_user(
     user_id: int,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_admin: User = Depends(require_roles("admin")),
 ):
@@ -275,14 +303,22 @@ def reject_pending_user(
             detail="Only pending requests can be rejected",
         )
 
+    now = _utc_now()
     if user.requested_at is None:
-        user.requested_at = user.created_at or _utc_now()
+        user.requested_at = user.created_at or now
 
     user.role = "normal_user"
     user.status = "rejected"
     user.is_active = False
+    user.rejected_at = now
     db.commit()
     db.refresh(user)
+
+    background_tasks.add_task(
+        send_rejection_email,
+        to_email=user.email,
+        full_name=user.full_name,
+    )
 
     return user
 
@@ -331,6 +367,7 @@ def update_user_role(
 def update_user_status(
     user_id: int,
     status_data: StatusUpdate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_admin: User = Depends(require_roles("admin")),
 ):
@@ -355,18 +392,36 @@ def update_user_status(
         )
 
     now = _utc_now()
+    was_disabled = user.status == "disabled" or not user.is_active
+    was_active = user.status == "active" and user.is_active
+
     if status_data.is_active:
-        if user.status == "disabled" or not user.is_active:
+        if was_disabled:
             user.reactivated_at = now
         user.is_active = True
         user.status = "active"
+        db.commit()
+        db.refresh(user)
+
+        if was_disabled:
+            background_tasks.add_task(
+                send_reactivation_email,
+                to_email=user.email,
+                full_name=user.full_name,
+            )
     else:
         user.is_active = False
         user.status = "disabled"
         user.disabled_at = now
+        db.commit()
+        db.refresh(user)
 
-    db.commit()
-    db.refresh(user)
+        if was_active:
+            background_tasks.add_task(
+                send_deactivation_email,
+                to_email=user.email,
+                full_name=user.full_name,
+            )
 
     return user
 
@@ -376,6 +431,7 @@ def update_user_status(
 )
 def delete_user(
     user_id: int,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_admin: User = Depends(require_roles("admin")),
 ):
@@ -393,7 +449,16 @@ def delete_user(
             detail="User not found",
         )
 
+    target_email = user.email
+    target_name = user.full_name
+
     db.delete(user)
     db.commit()
+
+    background_tasks.add_task(
+        send_deletion_email,
+        to_email=target_email,
+        full_name=target_name,
+    )
 
     return {"message": "User deleted successfully"}
