@@ -16,7 +16,7 @@ router = APIRouter(
 @router.get("/", response_model=list[DeviceResponse])
 def get_devices(
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin", "normal_user")),
+    current_user: User = Depends(require_roles("super_admin" , "admin", "normal_user")),
 ):
     """إرجاع قائمة الأجهزة والمكونات (محمي بـ JWT)"""
     devices = db.query(Device).order_by(Device.id).all()
@@ -27,7 +27,7 @@ def get_devices(
 def get_device(
     device_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin", "normal_user")),
+    current_user: User = Depends(require_roles( "super_admin","admin", "normal_user")),
 ):
     """إرجاع تفاصيل جهاز واحد (محمي بـ JWT)"""
     device = db.query(Device).filter(Device.id == device_id).first()

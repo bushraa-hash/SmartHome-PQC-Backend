@@ -34,7 +34,7 @@ def get_security_logs(
     limit: int = Query(default=50, ge=1, le=200),
     severity: str | None = Query(default=None),
     db: Session = Depends(get_db),
-    current_admin: User = Depends(require_roles("admin")),
+    current_admin: User = Depends(require_roles("super_admin", "admin")),
 ):
     """عرض أحدث سجلات الأمان والتدقيق (للأدمن فقط)"""
     query = db.query(SecurityLog)

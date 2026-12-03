@@ -47,7 +47,7 @@ def get_control_state():
 def update_control_state(
     command: ControlCommand,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin", "normal_user")),
+    current_user: User = Depends(require_roles("super_admin" , "admin", "normal_user")),
 ):
     """إرسال أمر لتغيير الوضع (AUTO/MANUAL) أو تشغيل/إطفاء الضوء (محمي بـ JWT)"""
     if command.mode is None and command.light_state is None:

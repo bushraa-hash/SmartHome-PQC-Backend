@@ -92,9 +92,9 @@ class AdminCreateUser(BaseModel):
     @field_validator("role")
     @classmethod
     def validate_role(cls, value):
-        allowed_roles = {"admin", "normal_user"}
+        allowed_roles = {"super_admin", "admin", "normal_user"}
         if value not in allowed_roles:
-            raise ValueError("Role must be 'admin' or 'normal_user'")
+             raise ValueError("Role must be 'super_admin', 'admin', or 'normal_user'")
         return value
 
 
@@ -139,10 +139,11 @@ class RoleUpdate(BaseModel):
     @field_validator("role")
     @classmethod
     def validate_role(cls, value):
-        allowed_roles = {"admin", "normal_user"}
+        allowed_roles = {"super_admin", "admin", "normal_user"}
         if value not in allowed_roles:
-            raise ValueError("Role must be 'admin' or 'normal_user'")
+            raise ValueError("Role must be 'super_admin', 'admin', or 'normal_user'")
         return value
+        
 
 
 class ApproveUser(BaseModel):

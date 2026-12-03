@@ -4,15 +4,19 @@ from fastapi import (
     BackgroundTasks,
     Depends,
     HTTPException,
+    Request,
+    Response,
     status,
 )
 from sqlalchemy.orm import Session
 
 from app.core.security import (
     create_access_token,
+    create_refresh_token,
     get_current_user,
     hash_password,
     require_roles,
+    verify_refresh_token,
 )
 from app.database import get_db
 from app.models import User
@@ -39,15 +43,59 @@ from app.services.email_service import (
     send_reactivation_email,
     send_rejection_email,
 )
+from app.services.ws_manager import ws_manager
 
 router = APIRouter(
     prefix="/api/auth",
     tags=["Authentication"],
 )
 
+REFRESH_COOKIE_NAME = "refresh_token"
+REFRESH_COOKIE_MAX_AGE = 60 * 60 * 24 * 7  # 7 days
+USER_ADMIN_ROLES = {"super_admin", "admin"}
+
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _set_refresh_cookie(response: Response, refresh_token: str) -> None:
+    response.set_cookie(
+        key=REFRESH_COOKIE_NAME,
+        value=refresh_token,
+        httponly=True,
+        secure=True,
+        samesite="none",
+        path="/api/auth",
+        max_age=REFRESH_COOKIE_MAX_AGE,
+    )
+
+
+def _clear_refresh_cookie(response: Response) -> None:
+    response.delete_cookie(
+        key=REFRESH_COOKIE_NAME,
+        path="/api/auth",
+        secure=True,
+        samesite="none",
+    )
+
+
+def _ensure_can_manage_target(actor: User, target: User, action: str) -> None:
+    if actor.role == "super_admin":
+        return
+
+    if actor.role == "admin":
+        if target.role in {"admin", "super_admin"}:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Admin cannot {action} an '{target.role}' account. Super Admin required.",
+            )
+        return
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Insufficient permissions",
+    )
 
 
 @router.post(
@@ -57,6 +105,7 @@ def _utc_now() -> datetime:
 )
 def register_request(
     user_data: UserRegister,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
     normalized_email = user_data.email.strip().lower()
@@ -83,6 +132,17 @@ def register_request(
     db.commit()
     db.refresh(user)
 
+    background_tasks.add_task(
+        ws_manager.broadcast,
+        {
+            "type": "USER_REGISTRATION",
+            "severity": "INFO",
+            "title": "New Registration Request",
+            "message": f"{user.full_name} ({user.email}) requested an account.",
+        },
+        USER_ADMIN_ROLES,
+    )
+
     return user
 
 
@@ -92,6 +152,7 @@ def register_request(
 )
 def login(
     login_data: UserLogin,
+    response: Response,
     db: Session = Depends(get_db),
 ):
     user = authenticate_user(
@@ -132,12 +193,56 @@ def login(
             detail="This account is deactivated. Contact an admin.",
         )
 
-    token = create_access_token(user.id)
+    access_token = create_access_token(user.id)
+    refresh_token = create_refresh_token(user.id)
+    _set_refresh_cookie(response, refresh_token)
 
     return {
-        "access_token": token,
+        "access_token": access_token,
         "token_type": "bearer",
     }
+
+
+@router.post(
+    "/refresh",
+    response_model=TokenResponse,
+)
+def refresh_access_token(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    refresh_token = request.cookies.get(REFRESH_COOKIE_NAME)
+    if not refresh_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token missing",
+        )
+
+    user_id = verify_refresh_token(refresh_token)
+    user = db.query(User).filter(User.id == user_id).first()
+
+    if user is None or user.status != "active" or not user.is_active:
+        _clear_refresh_cookie(response)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Account is inactive or no longer exists",
+        )
+
+    new_access_token = create_access_token(user.id)
+    new_refresh_token = create_refresh_token(user.id)
+    _set_refresh_cookie(response, new_refresh_token)
+
+    return {
+        "access_token": new_access_token,
+        "token_type": "bearer",
+    }
+
+
+@router.post("/logout")
+def logout(response: Response):
+    _clear_refresh_cookie(response)
+    return {"message": "Logged out successfully"}
 
 
 @router.get(
@@ -191,7 +296,7 @@ def change_my_password(
 )
 def get_all_users(
     db: Session = Depends(get_db),
-    current_admin: User = Depends(require_roles("admin")),
+    current_admin: User = Depends(require_roles("super_admin", "admin")),
 ):
     return db.query(User).order_by(User.id).all()
 
@@ -204,8 +309,14 @@ def get_all_users(
 def admin_create_user(
     user_data: AdminCreateUser,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(require_roles("admin")),
+    current_admin: User = Depends(require_roles("super_admin", "admin")),
 ):
+    if current_admin.role == "admin" and user_data.role != "normal_user":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin can only create 'normal_user' accounts. Super Admin required.",
+        )
+
     normalized_email = user_data.email.strip().lower()
     existing_user = get_user_by_email(db, normalized_email)
 
@@ -242,7 +353,7 @@ def approve_pending_user(
     user_id: int,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(require_roles("admin")),
+    current_admin: User = Depends(require_roles("super_admin", "admin")),
 ):
     user = db.query(User).filter(User.id == user_id).first()
 
@@ -275,6 +386,16 @@ def approve_pending_user(
         full_name=user.full_name,
         role=user.role,
     )
+    background_tasks.add_task(
+        ws_manager.broadcast,
+        {
+            "type": "USER_APPROVED",
+            "severity": "INFO",
+            "title": "User Approved",
+            "message": f"{user.email} was approved by {current_admin.email}.",
+        },
+        USER_ADMIN_ROLES,
+    )
 
     return user
 
@@ -287,7 +408,7 @@ def reject_pending_user(
     user_id: int,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(require_roles("admin")),
+    current_admin: User = Depends(require_roles("super_admin", "admin")),
 ):
     user = db.query(User).filter(User.id == user_id).first()
 
@@ -330,8 +451,9 @@ def reject_pending_user(
 def update_user_role(
     user_id: int,
     role_data: RoleUpdate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(require_roles("admin")),
+    current_admin: User = Depends(require_roles("super_admin")),
 ):
     if user_id == current_admin.id:
         raise HTTPException(
@@ -357,6 +479,24 @@ def update_user_role(
     db.commit()
     db.refresh(user)
 
+    log_security_event(
+        db=db,
+        event_type="ROLE_CHANGED",
+        severity="INFO",
+        actor=current_admin.email,
+        details=f"Changed role of {user.email} to {user.role}",
+    )
+    background_tasks.add_task(
+        ws_manager.broadcast,
+        {
+            "type": "ROLE_CHANGED",
+            "severity": "INFO",
+            "title": "User Role Updated",
+            "message": f"{user.email} role is now {user.role}.",
+        },
+        USER_ADMIN_ROLES,
+    )
+
     return user
 
 
@@ -369,7 +509,7 @@ def update_user_status(
     status_data: StatusUpdate,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(require_roles("admin")),
+    current_admin: User = Depends(require_roles("super_admin", "admin")),
 ):
     if user_id == current_admin.id:
         raise HTTPException(
@@ -384,6 +524,8 @@ def update_user_status(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found",
         )
+
+    _ensure_can_manage_target(current_admin, user, "change status of")
 
     if user.status in {"pending", "rejected"}:
         raise HTTPException(
@@ -433,7 +575,7 @@ def delete_user(
     user_id: int,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(require_roles("admin")),
+    current_admin: User = Depends(require_roles("super_admin", "admin")),
 ):
     if user_id == current_admin.id:
         raise HTTPException(
@@ -448,6 +590,8 @@ def delete_user(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found",
         )
+
+    _ensure_can_manage_target(current_admin, user, "delete")
 
     target_email = user.email
     target_name = user.full_name

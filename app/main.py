@@ -7,8 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.security import hash_password
 from app.database import Base, SessionLocal, engine
 from app.models import Device, User
-from app.routers import auth, control, devices, logs, pqc, sensors
-
+from app.routers import auth, control, devices, logs, pqc, sensors , ws
 
 def seed_devices():
     db = SessionLocal()
@@ -68,7 +67,7 @@ def seed_admin():
             full_name=admin_name,
             email=admin_email,
             hashed_password=hash_password(admin_password),
-            role="admin",
+            role="super_admin",
             status="active",
             is_active=True,
         )
@@ -108,7 +107,7 @@ app.include_router(sensors.router)
 app.include_router(auth.router)
 app.include_router(pqc.router)
 app.include_router(logs.router)
-
+app.include_router(ws.router)
 
 @app.get("/")
 def root():

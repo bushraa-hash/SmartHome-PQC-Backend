@@ -1,13 +1,55 @@
+import json
 import logging
 import os
 import smtplib
 from email.message import EmailMessage
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 logger = logging.getLogger(__name__)
 
 
+def _send_via_brevo(to_email: str, subject: str, body: str, api_key: str) -> bool:
+    sender_email = os.getenv("MAIL_FROM", os.getenv("SMTP_USER", "")).strip()
+    sender_name = os.getenv("MAIL_FROM_NAME", "SmartHome-PQC").strip()
+
+    if not sender_email:
+        logger.error("MAIL_FROM or SMTP_USER must be set to send via Brevo")
+        return False
+
+    payload = {
+        "sender": {"name": sender_name, "email": sender_email},
+        "to": [{"email": to_email}],
+        "subject": subject,
+        "textContent": body,
+    }
+    req = Request(
+        url="https://api.brevo.com/v3/smtp/email",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "api-key": api_key,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(req, timeout=10) as resp:
+            resp.read()
+        logger.info("Email '%s' sent via Brevo from %s to %s", subject, sender_email, to_email)
+        return True
+    except (HTTPError, URLError, Exception) as exc:
+        logger.error("Brevo failed for '%s' to %s: %s", subject, to_email, exc)
+        return False
+
+
 def _send_email(to_email: str, subject: str, body: str) -> None:
-    """إرسال بريد إلكتروني عبر SMTP في الخلفية"""
+    """إرسال بريد إلكتروني عبر Brevo HTTPS API أولاً، ثم SMTP كخيار بديل"""
+    brevo_api_key = os.getenv("BREVO_API_KEY", "").strip()
+    if brevo_api_key:
+        if _send_via_brevo(to_email, subject, body, brevo_api_key):
+            return
+
     smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com").strip()
     smtp_port = int(os.getenv("SMTP_PORT", "587").strip())
     smtp_user = os.getenv("SMTP_USER", "").strip()
@@ -16,7 +58,7 @@ def _send_email(to_email: str, subject: str, body: str) -> None:
 
     if not smtp_user or not smtp_password:
         logger.warning(
-            "SMTP_USER or SMTP_PASSWORD not configured; skipping email (%s) to %s",
+            "No email provider configured (BREVO_API_KEY or SMTP credentials); skipping email (%s) to %s",
             subject,
             to_email,
         )
