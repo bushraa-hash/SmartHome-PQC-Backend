@@ -80,3 +80,20 @@ class SecurityLog(Base):
     actor = Column(String(150), nullable=True)                     # email or device_id
     details = Column(String(500), nullable=False)
     timestamp = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+
+    id = Column(Integer, primary_key=True, index=True)
+    event_type = Column(String(60), nullable=False, index=True)
+    severity = Column(String(20), nullable=False, default="INFO")  # INFO, WARNING, CRITICAL
+    title = Column(String(150), nullable=False)
+    message = Column(String(500), nullable=False)
+    target_roles = Column(String(120), nullable=True)  # مثال: "super_admin,admin" أو None للجميع
+    is_read = Column(Boolean, default=False, nullable=False)
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )

@@ -43,7 +43,7 @@ from app.services.email_service import (
     send_reactivation_email,
     send_rejection_email,
 )
-from app.services.ws_manager import ws_manager
+from app.services.notification_service import save_and_broadcast_notification
 
 router = APIRouter(
     prefix="/api/auth",
@@ -52,7 +52,7 @@ router = APIRouter(
 
 REFRESH_COOKIE_NAME = "refresh_token"
 REFRESH_COOKIE_MAX_AGE = 60 * 60 * 24 * 7  # 7 days
-USER_ADMIN_ROLES = {"super_admin", "admin"}
+USER_ADMIN_ROLES = ["super_admin", "admin"]
 
 
 def _utc_now() -> datetime:
@@ -105,7 +105,6 @@ def _ensure_can_manage_target(actor: User, target: User, action: str) -> None:
 )
 def register_request(
     user_data: UserRegister,
-    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
     normalized_email = user_data.email.strip().lower()
@@ -132,15 +131,13 @@ def register_request(
     db.commit()
     db.refresh(user)
 
-    background_tasks.add_task(
-        ws_manager.broadcast,
-        {
-            "type": "USER_REGISTRATION",
-            "severity": "INFO",
-            "title": "New Registration Request",
-            "message": f"{user.full_name} ({user.email}) requested an account.",
-        },
-        USER_ADMIN_ROLES,
+    save_and_broadcast_notification(
+        db=db,
+        event_type="USER_REGISTRATION",
+        severity="INFO",
+        title="New Registration Request",
+        message=f"{user.full_name} ({user.email}) requested an account.",
+        target_roles=USER_ADMIN_ROLES,
     )
 
     return user
@@ -386,15 +383,13 @@ def approve_pending_user(
         full_name=user.full_name,
         role=user.role,
     )
-    background_tasks.add_task(
-        ws_manager.broadcast,
-        {
-            "type": "USER_APPROVED",
-            "severity": "INFO",
-            "title": "User Approved",
-            "message": f"{user.email} was approved by {current_admin.email}.",
-        },
-        USER_ADMIN_ROLES,
+    save_and_broadcast_notification(
+        db=db,
+        event_type="USER_APPROVED",
+        severity="INFO",
+        title="User Approved",
+        message=f"{user.email} was approved by {current_admin.email}.",
+        target_roles=USER_ADMIN_ROLES,
     )
 
     return user
@@ -451,7 +446,6 @@ def reject_pending_user(
 def update_user_role(
     user_id: int,
     role_data: RoleUpdate,
-    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_admin: User = Depends(require_roles("super_admin")),
 ):
@@ -486,15 +480,13 @@ def update_user_role(
         actor=current_admin.email,
         details=f"Changed role of {user.email} to {user.role}",
     )
-    background_tasks.add_task(
-        ws_manager.broadcast,
-        {
-            "type": "ROLE_CHANGED",
-            "severity": "INFO",
-            "title": "User Role Updated",
-            "message": f"{user.email} role is now {user.role}.",
-        },
-        USER_ADMIN_ROLES,
+    save_and_broadcast_notification(
+        db=db,
+        event_type="ROLE_CHANGED",
+        severity="INFO",
+        title="User Role Updated",
+        message=f"{user.email} role is now {user.role}.",
+        target_roles=USER_ADMIN_ROLES,
     )
 
     return user
