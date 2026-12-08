@@ -20,6 +20,7 @@ router = APIRouter(
 device_state = {
     "mode": "AUTO",          # AUTO أو MANUAL
     "light_state": False,    # True = ON, False = OFF
+    "alert_led_state": False,    # True = ON (تنبيه حرارة/رطوبة), False = OFF
     "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 }
 
@@ -35,6 +36,7 @@ def get_control_state():
     payload = {
         "mode": device_state["mode"],
         "light_state": device_state["light_state"],
+        "alert_led_state": device_state["alert_led_state"],
     }
     signature = pqc_manager.sign_payload(payload)
     return {

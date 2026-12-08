@@ -234,6 +234,9 @@ def refresh_access_token(
             detail="Account is inactive or no longer exists",
         )
 
+    user.session_expires_at = _utc_now() + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
+    db.commit()
+
     new_access_token = create_access_token(user.id)
     new_refresh_token = create_refresh_token(user.id)
     _set_refresh_cookie(response, new_refresh_token)

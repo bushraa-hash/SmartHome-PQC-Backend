@@ -10,6 +10,8 @@ from app.database import get_db
 from app.models import SensorReading, User
 from app.schemas import SensorReadingResponse
 from app.services.audit_service import log_security_event
+from app.services.alert_service import evaluate_and_handle_env_alerts
+
 
 router = APIRouter(
     prefix="/api/pqc",
@@ -158,5 +160,10 @@ def receive_encrypted_sensor_reading(
     db.add(reading)
     db.commit()
     db.refresh(reading)
+    evaluate_and_handle_env_alerts(
+        db=db,
+        temperature=reading.temperature,
+        humidity=reading.humidity,
+    )
 
     return reading
