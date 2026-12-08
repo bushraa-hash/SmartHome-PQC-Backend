@@ -70,6 +70,8 @@ class User(Base):
     rejected_at = Column(DateTime(timezone=True), nullable=True)
     disabled_at = Column(DateTime(timezone=True), nullable=True)
     reactivated_at = Column(DateTime(timezone=True), nullable=True)
+    last_login_at = Column(DateTime(timezone=True), nullable=True)
+    session_expires_at = Column(DateTime(timezone=True), nullable=True)
 
 class SecurityLog(Base):
     __tablename__ = "security_logs"

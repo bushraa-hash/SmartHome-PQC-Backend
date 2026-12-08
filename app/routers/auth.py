@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+from datetime import datetime, timezone , timedelta 
+from app.core.config import REFRESH_TOKEN_EXPIRE_DAYS
 from fastapi import (
     APIRouter,
     BackgroundTasks,
@@ -189,6 +190,13 @@ def login(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This account is deactivated. Contact an admin.",
         )
+
+
+    now = _utc_now()
+    user.last_login_at = now
+    user.session_expires_at = now + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
+    db.commit()
+    db.refresh(user)
 
     access_token = create_access_token(user.id)
     refresh_token = create_refresh_token(user.id)

@@ -8,7 +8,13 @@ from app.core.security import hash_password
 from app.database import Base, SessionLocal, engine
 from app.models import Device, User
 from app.routers import auth, control, devices, logs, pqc, sensors , notifications , ws , room
+from sqlalchemy import text
 
+with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ NULL"))
+        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS session_expires_at TIMESTAMPTZ NULL"))
+
+        
 def seed_devices():
     db = SessionLocal()
     try:

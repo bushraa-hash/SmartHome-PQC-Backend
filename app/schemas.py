@@ -123,8 +123,10 @@ class UserResponse(BaseModel):
     rejected_at: datetime | None = None
     disabled_at: datetime | None = None
     reactivated_at: datetime | None = None
+    last_login_at: datetime | None = None
+    session_expires_at: datetime | None = None
 
-    @field_serializer("requested_at", "approved_at", "rejected_at", "disabled_at", "reactivated_at")
+    @field_serializer("requested_at", "approved_at", "rejected_at", "disabled_at", "reactivated_at", "last_login_at", "session_expires_at")
     def serialize_lifecycle_dates(self, value: datetime | None) -> str | None:
         return _format_utc_z(value) if value is not None else None
 
