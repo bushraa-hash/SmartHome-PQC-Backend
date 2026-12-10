@@ -9,6 +9,7 @@ from app.core.security import require_roles
 from app.database import get_db
 from app.models import SensorReading, User
 from app.services.audit_service import log_security_event
+from app.services.pqc_trace_service import pqc_trace_store
 
 
 router = APIRouter(
@@ -16,10 +17,8 @@ router = APIRouter(
     tags=["Control"]
 )
 
-# عتبة الاتصال بالثواني (بناءً على آخر قراءة وصلت من الرازبيري في SensorReading)
 PI_CONTROL_ONLINE_THRESHOLD_SECONDS = 45
 
-# الحالة الحالية للنظام (محفوظة بالذاكرة للسرعة والوصول الفوري من الرازبيري)
 device_state = {
     "mode": "AUTO",              # AUTO أو MANUAL
     "light_state": False,        # True = ON, False = OFF
@@ -34,10 +33,6 @@ class ControlCommand(BaseModel):
 
 
 def _get_pi_connection_status(db: Session) -> tuple[bool, Optional[float], str]:
-    """
-    يفحص اتصال الرازبيري اعتماداً على أحدث قراءة حساسات وصلت للسيرفر.
-    يرجع: (is_online, seconds_since_last, message)
-    """
     latest_reading = (
         db.query(SensorReading)
         .order_by(SensorReading.timestamp.desc(), SensorReading.id.desc())
@@ -108,7 +103,6 @@ def update_control_state(
 
     if command.mode is not None:
         device_state["mode"] = command.mode
-        # لما نرجع لوضع AUTO بنصفر حالة الضوء اليدوية
         if command.mode == "AUTO":
             device_state["light_state"] = False
 
@@ -123,6 +117,24 @@ def update_control_state(
     device_state["updated_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
     actor_name = getattr(current_user, "email", None) or getattr(current_user, "username", "dashboard")
+
+    signed_payload = {
+        "mode": device_state["mode"],
+        "light_state": device_state["light_state"],
+        "alert_led_state": device_state["alert_led_state"],
+    }
+    signature = pqc_manager.sign_payload(signed_payload)
+
+    pqc_trace_store.record_downlink(
+        actor=actor_name,
+        command_input={
+            "mode": command.mode,
+            "light_state": command.light_state,
+        },
+        updated_state=dict(device_state),
+        signed_payload=signed_payload,
+        signature=signature,
+    )
 
     log_security_event(
         db=db,

@@ -11,6 +11,7 @@ from app.models import SensorReading, User
 from app.schemas import SensorReadingResponse
 from app.services.audit_service import log_security_event
 from app.services.alert_service import evaluate_and_handle_env_alerts
+from app.services.pqc_trace_service import pqc_trace_store
 
 
 router = APIRouter(
@@ -34,14 +35,7 @@ class EncryptedSensorPayload(BaseModel):
     signature: str
 
 
-@router.get("/status")
-def get_pqc_and_device_status(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles( "super_admin", "admin", "normal_user")),
-):
-    """إرجاع حالة التشفير الكمي (PQC Active) وحالة اتصال Raspberry Pi (online/offline)"""
-    pqc_info = pqc_manager.get_pqc_status()
-
+def _build_pi_status(db: Session) -> dict:
     latest_reading = (
         db.query(SensorReading)
         .order_by(SensorReading.timestamp.desc(), SensorReading.id.desc())
@@ -65,13 +59,39 @@ def get_pqc_and_device_status(
         last_seen = ts.isoformat().replace("+00:00", "Z")
 
     return {
+        "status": "online" if pi_online else "offline",
+        "online": pi_online,
+        "last_seen": last_seen,
+        "seconds_since_last_reading": seconds_since_last,
+    }
+
+
+@router.get("/status")
+def get_pqc_and_device_status(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("super_admin", "admin", "normal_user")),
+):
+    """إرجاع حالة التشفير الكمي (PQC Active) وحالة اتصال Raspberry Pi (online/offline)"""
+    pqc_info = pqc_manager.get_pqc_status()
+    pi_status = _build_pi_status(db)
+
+    return {
         **pqc_info,
-        "raspberry_pi": {
-            "status": "online" if pi_online else "offline",
-            "online": pi_online,
-            "last_seen": last_seen,
-            "seconds_since_last_reading": seconds_since_last,
-        },
+        "raspberry_pi": pi_status,
+    }
+
+
+@router.get("/latest-trace")
+def get_latest_pqc_trace(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("super_admin")),
+):
+    """إرجاع آخر مسار كامل لعمليات التشفير والتوقيع والتحكم (مخصص لـ super_admin فقط)"""
+    trace_data = pqc_trace_store.get_full_trace()
+    return {
+        "role_allowed": "super_admin",
+        "raspberry_pi": _build_pi_status(db),
+        **trace_data,
     }
 
 
@@ -160,6 +180,31 @@ def receive_encrypted_sensor_reading(
     db.add(reading)
     db.commit()
     db.refresh(reading)
+
+    # 4. تسجيل التتبع الكامل (قبل التشفير، بعد التشفير، بعد التوقيع، والحفظ)
+    pqc_trace_store.record_uplink(
+        device_id=payload.device_id,
+        plaintext_payload={
+            "temperature": reading.temperature,
+            "humidity": reading.humidity,
+            "motion": reading.motion,
+        },
+        nonce=payload.nonce,
+        ciphertext=payload.ciphertext,
+        signature=payload.signature,
+        signature_valid=True,
+        saved_reading_id=reading.id,
+        timestamp_iso=(
+            reading.timestamp.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+            if getattr(reading, "timestamp", None) and reading.timestamp.tzinfo
+            else (
+                reading.timestamp.replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
+                if getattr(reading, "timestamp", None)
+                else None
+            )
+        ),
+    )
+
     evaluate_and_handle_env_alerts(
         db=db,
         temperature=reading.temperature,
