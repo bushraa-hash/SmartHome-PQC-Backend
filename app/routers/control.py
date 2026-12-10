@@ -1,13 +1,13 @@
 from datetime import datetime, timezone
 from typing import Literal, Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.core.pqc_manager import pqc_manager
 from app.core.security import require_roles
 from app.database import get_db
-from app.models import User
+from app.models import SensorReading, User
 from app.services.audit_service import log_security_event
 
 
@@ -16,10 +16,13 @@ router = APIRouter(
     tags=["Control"]
 )
 
+# عتبة الاتصال بالثواني (بناءً على آخر قراءة وصلت من الرازبيري في SensorReading)
+PI_CONTROL_ONLINE_THRESHOLD_SECONDS = 45
+
 # الحالة الحالية للنظام (محفوظة بالذاكرة للسرعة والوصول الفوري من الرازبيري)
 device_state = {
-    "mode": "AUTO",          # AUTO أو MANUAL
-    "light_state": False,    # True = ON, False = OFF
+    "mode": "AUTO",              # AUTO أو MANUAL
+    "light_state": False,        # True = ON, False = OFF
     "alert_led_state": False,    # True = ON (تنبيه حرارة/رطوبة), False = OFF
     "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 }
@@ -28,6 +31,39 @@ device_state = {
 class ControlCommand(BaseModel):
     mode: Optional[Literal["AUTO", "MANUAL"]] = None
     light_state: Optional[bool] = None
+
+
+def _get_pi_connection_status(db: Session) -> tuple[bool, Optional[float], str]:
+    """
+    يفحص اتصال الرازبيري اعتماداً على أحدث قراءة حساسات وصلت للسيرفر.
+    يرجع: (is_online, seconds_since_last, message)
+    """
+    latest_reading = (
+        db.query(SensorReading)
+        .order_by(SensorReading.timestamp.desc(), SensorReading.id.desc())
+        .first()
+    )
+
+    if not latest_reading or not latest_reading.timestamp:
+        return False, None, "Raspberry Pi is offline: no sensor reading received yet."
+
+    ts = latest_reading.timestamp
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    else:
+        ts = ts.astimezone(timezone.utc)
+
+    now = datetime.now(timezone.utc)
+    seconds_since_last = round(max(0.0, (now - ts).total_seconds()), 1)
+
+    if seconds_since_last > PI_CONTROL_ONLINE_THRESHOLD_SECONDS:
+        return (
+            False,
+            seconds_since_last,
+            f"Raspberry Pi is offline (last reading {seconds_since_last}s ago). Control is disabled while offline.",
+        )
+
+    return True, seconds_since_last, "Raspberry Pi is online."
 
 
 @router.get("/state")
@@ -49,9 +85,21 @@ def get_control_state():
 def update_control_state(
     command: ControlCommand,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("super_admin" , "admin", "normal_user")),
+    current_user: User = Depends(require_roles("super_admin", "admin", "normal_user")),
 ):
-    """إرسال أمر لتغيير الوضع (AUTO/MANUAL) أو تشغيل/إطفاء الضوء (محمي بـ JWT)"""
+    """إرسال أمر لتغيير الوضع (AUTO/MANUAL) أو تشغيل/إطفاء الضوء (محمي بـ JWT ويشترط اتصال الرازبيري)"""
+    pi_online, seconds_since_last, status_msg = _get_pi_connection_status(db)
+    if not pi_online:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "error": "RASPBERRY_PI_OFFLINE",
+                "message": status_msg,
+                "raspberry_pi_online": False,
+                "seconds_since_last_reading": seconds_since_last,
+            },
+        )
+
     if command.mode is None and command.light_state is None:
         raise HTTPException(
             status_code=400,
@@ -85,5 +133,6 @@ def update_control_state(
     )
     return {
         "message": "Command applied successfully",
+        "raspberry_pi_online": True,
         "state": device_state
     }
