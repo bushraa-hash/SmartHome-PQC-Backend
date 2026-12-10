@@ -15,7 +15,7 @@ router = APIRouter(
 @router.get("/latest", response_model=SensorReadingResponse | None)
 def get_latest_reading(
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin", "normal_user")),
+    current_user: User = Depends(require_roles( "super_admin", "admin", "normal_user")),
 ):
     """إرجاع أحدث قراءة حساسات (محمي بـ JWT)"""
     reading = (
@@ -30,7 +30,7 @@ def get_latest_reading(
 def get_sensor_history(
     limit: int = Query(default=50, ge=1, le=500),
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin", "normal_user")),
+    current_user: User = Depends(require_roles( "super_admin", "admin", "normal_user")),
 ):
     """إرجاع سجل القراءات السابقة (محمي بـ JWT)"""
     readings = (

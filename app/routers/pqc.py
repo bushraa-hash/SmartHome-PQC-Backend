@@ -37,7 +37,7 @@ class EncryptedSensorPayload(BaseModel):
 @router.get("/status")
 def get_pqc_and_device_status(
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin", "normal_user")),
+    current_user: User = Depends(require_roles( "super_admin", "admin", "normal_user")),
 ):
     """إرجاع حالة التشفير الكمي (PQC Active) وحالة اتصال Raspberry Pi (online/offline)"""
     pqc_info = pqc_manager.get_pqc_status()
