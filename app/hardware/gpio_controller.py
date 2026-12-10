@@ -1,4 +1,3 @@
-
 class MockGPIOController:
     """
     Simulated GPIO controller for Windows development.
@@ -7,8 +6,9 @@ class MockGPIOController:
 
     def __init__(self):
         self.device_states = {
-            17: False,
-            22: False,
+            17: False,  # Relay / Light
+            27: False, # PIR Motion Sensor 
+            23: False,  # Alert LED
         }
 
     def turn_on(self, pin: int):
@@ -42,5 +42,6 @@ class MockGPIOController:
     def cleanup(self):
         self.device_states = {
             17: False,
-            22: False,
+            27: False,
+            23: False,
         }
