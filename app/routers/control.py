@@ -17,7 +17,7 @@ router = APIRouter(
     tags=["Control"]
 )
 
-PI_CONTROL_ONLINE_THRESHOLD_SECONDS = 45
+PI_CONTROL_ONLINE_THRESHOLD_SECONDS = 50
 
 device_state = {
     "mode": "AUTO",              # AUTO أو MANUAL

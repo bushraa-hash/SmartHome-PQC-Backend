@@ -19,7 +19,7 @@ router = APIRouter(
     tags=["Post-Quantum Cryptography (PQC)"],
 )
 
-PI_ONLINE_THRESHOLD_SECONDS = 30
+PI_ONLINE_THRESHOLD_SECONDS = 50
 
 
 class HandshakeRequest(BaseModel):
