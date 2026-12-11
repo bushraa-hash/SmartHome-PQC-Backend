@@ -10,7 +10,7 @@ def main():
     db = SessionLocal()
 
     try:
-        email = input("Admin email: ").strip().lower()
+        email = input("super_admin email: ").strip().lower()
 
         existing = db.query(User).filter(
             User.email == email
@@ -20,9 +20,9 @@ def main():
             print("This email already exists.")
             return
 
-        full_name = input("Admin full name: ").strip()
+        full_name = input("super_admin full name: ").strip()
 
-        password = getpass("Admin password: ")
+        password = getpass("super_admin password: ")
         confirm_password = getpass("Confirm password: ")
 
         if password != confirm_password:
@@ -37,14 +37,14 @@ def main():
             full_name=full_name,
             email=email,
             hashed_password=hash_password(password),
-            role="admin",
+            role="super_admin",
             is_active=True,
         )
 
         db.add(user)
         db.commit()
 
-        print("Admin account created successfully.")
+        print("super_admin account created successfully.")
 
     finally:
         db.close()
