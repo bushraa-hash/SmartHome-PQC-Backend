@@ -22,6 +22,7 @@ PI_CONTROL_ONLINE_THRESHOLD_SECONDS = 50
 device_state = {
     "mode": "AUTO",              # AUTO أو MANUAL
     "light_state": False,        # True = ON, False = OFF
+    "actual_light_state": False, # الحالة الفعلية للريلاي القادمة من Raspberry Pi
     "alert_led_state": False,    # True = ON (تنبيه حرارة/رطوبة), False = OFF
     "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 }
@@ -105,6 +106,7 @@ def update_control_state(
         device_state["mode"] = command.mode
         if command.mode == "AUTO":
             device_state["light_state"] = False
+            device_state["actual_light_state"] = False
 
     if command.light_state is not None:
         if device_state["mode"] != "MANUAL":

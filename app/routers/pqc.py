@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
@@ -64,6 +65,51 @@ def _build_pi_status(db: Session) -> dict:
         "last_seen": last_seen,
         "seconds_since_last_reading": seconds_since_last,
     }
+
+
+def _sync_actual_light_state(actual_light: object) -> dict:
+    """تحديث الحالة الفعلية للضوء في device_state دون كسر وضع MANUAL."""
+    if not isinstance(actual_light, bool):
+        return {}
+
+    synced = {"actual_light_state": actual_light}
+
+    try:
+        from app.routers import control as control_router
+
+        state = getattr(control_router, "device_state", None)
+        if isinstance(state, dict):
+            state["actual_light_state"] = actual_light
+            current_mode = state.get("mode", "AUTO")
+            if current_mode == "AUTO":
+                state["light_state"] = actual_light
+            state["updated_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            synced["mode"] = current_mode
+            synced["light_state"] = state.get("light_state", actual_light)
+    except Exception:
+        pass
+
+    return synced
+
+
+def _broadcast_telemetry_ws(event_payload: dict) -> None:
+    """بث التحديث الفوري عبر ws_manager."""
+    try:
+        from app.services.ws_manager import ws_manager
+
+        broadcast_fn = (
+            getattr(ws_manager, "broadcast", None)
+            or getattr(ws_manager, "broadcast_json", None)
+            or getattr(ws_manager, "broadcast_to_all", None)
+        )
+        if callable(broadcast_fn):
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(broadcast_fn(event_payload))
+            except RuntimeError:
+                asyncio.run(broadcast_fn(event_payload))
+    except Exception:
+        pass
 
 
 @router.get("/status")
@@ -181,28 +227,51 @@ def receive_encrypted_sensor_reading(
     db.commit()
     db.refresh(reading)
 
+    # 3b. مزامنة حالة الضوء الفعلية القادمة من الهاردوير (خصوصاً في وضع AUTO)
+    synced_light = _sync_actual_light_state(data.get("light_state"))
+
+    timestamp_iso = (
+        reading.timestamp.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        if getattr(reading, "timestamp", None) and reading.timestamp.tzinfo
+        else (
+            reading.timestamp.replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
+            if getattr(reading, "timestamp", None)
+            else None
+        )
+    )
+
     # 4. تسجيل التتبع الكامل (قبل التشفير، بعد التشفير، بعد التوقيع، والحفظ)
+    plaintext_trace = {
+        "temperature": reading.temperature,
+        "humidity": reading.humidity,
+        "motion": reading.motion,
+    }
+    if "actual_light_state" in synced_light:
+        plaintext_trace["light_state"] = synced_light["actual_light_state"]
+
     pqc_trace_store.record_uplink(
         device_id=payload.device_id,
-        plaintext_payload={
-            "temperature": reading.temperature,
-            "humidity": reading.humidity,
-            "motion": reading.motion,
-        },
+        plaintext_payload=plaintext_trace,
         nonce=payload.nonce,
         ciphertext=payload.ciphertext,
         signature=payload.signature,
         signature_valid=True,
         saved_reading_id=reading.id,
-        timestamp_iso=(
-            reading.timestamp.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-            if getattr(reading, "timestamp", None) and reading.timestamp.tzinfo
-            else (
-                reading.timestamp.replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
-                if getattr(reading, "timestamp", None)
-                else None
-            )
-        ),
+        timestamp_iso=timestamp_iso,
+    )
+
+    # 5. بث التحديث الفوري للواجهة عبر WebSocket
+    _broadcast_telemetry_ws(
+        {
+            "type": "telemetry_update",
+            "device_id": payload.device_id,
+            "reading_id": reading.id,
+            "temperature": reading.temperature,
+            "humidity": reading.humidity,
+            "motion": reading.motion,
+            "timestamp": timestamp_iso,
+            **synced_light,
+        }
     )
 
     evaluate_and_handle_env_alerts(
