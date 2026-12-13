@@ -15,42 +15,70 @@ with engine.begin() as conn:
         conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS session_expires_at TIMESTAMPTZ NULL"))
 
         
+
 def seed_devices():
     db = SessionLocal()
-    try:
-        existing_device = db.query(Device).first()
-        if existing_device is not None:
-            return
 
+    try:
         initial_devices = [
-            Device(
-                component_name="DHT22 Temperature and Humidity Sensor",
-                component_type="sensor",
-                gpio_pin=4,
-                status="ready"
-            ),
-            Device(
-                component_name="PIR Motion Sensor",
-                component_type="sensor",
-                gpio_pin=27,
-                status="ready"
-            ),
-            Device(
-                component_name="1-Channel Relay",
-                component_type="actuator",
-                gpio_pin=17,
-                status="ready"
-            ),
-            Device(
-                component_name="Smart Light LED",
-                component_type="actuator",
-                gpio_pin=22,
-                status="ready"
-            )
+            {
+                "component_name": "DHT22 Temperature and Humidity Sensor",
+                "component_type": "sensor",
+                "gpio_pin": 4,
+            },
+            {
+                "component_name": "PIR Motion Sensor",
+                "component_type": "sensor",
+                "gpio_pin": 27,
+            },
+            {
+                "component_name": "1-Channel Relay",
+                "component_type": "actuator",
+                "gpio_pin": 17,
+            },
+            {
+                "component_name": "Smart Light LED",
+                "component_type": "actuator",
+                "gpio_pin": 17,
+            },
+            {
+                "component_name": "Warning LED",
+                "component_type": "actuator",
+                "gpio_pin": 23,
+            },
         ]
 
-        db.add_all(initial_devices)
+        for device_data in initial_devices:
+            existing_device = (
+                db.query(Device)
+                .filter(
+                    Device.component_name
+                    == device_data["component_name"]
+                )
+                .first()
+            )
+
+            if existing_device:
+                existing_device.component_type = (
+                    device_data["component_type"]
+                )
+                existing_device.gpio_pin = (
+                    device_data["gpio_pin"]
+                )
+            else:
+                db.add(
+                    Device(
+                        **device_data,
+                        status="ready"
+                    )
+                )
+
         db.commit()
+
+    except Exception:
+        db.rollback()
+        raise
+
     finally:
         db.close()
 

@@ -1,5 +1,3 @@
-
-
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -48,6 +46,7 @@ def client():
     db = TestingSessionLocal()
 
     try:
+
         devices = [
             Device(
                 component_name="DHT22 Temperature and Humidity Sensor",
@@ -70,11 +69,16 @@ def client():
             Device(
                 component_name="Smart Light LED",
                 component_type="actuator",
-                gpio_pin=22,
+                gpio_pin=17,
+                status="ready",
+            ),
+            Device(
+                component_name="Warning LED",
+                component_type="actuator",
+                gpio_pin=23,
                 status="ready",
             ),
         ]
-
         db.add_all(devices)
         db.commit()
 
@@ -224,7 +228,7 @@ def test_get_all_devices(client, auth_users):
     )
 
     assert response.status_code == 200
-    assert len(response.json()) == 4
+    assert len(response.json()) == 5
 
 
 def test_get_existing_device(client, auth_users):
