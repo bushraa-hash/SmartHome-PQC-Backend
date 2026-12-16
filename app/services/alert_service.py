@@ -3,7 +3,7 @@ import json
 import urllib.request
 from urllib.error import HTTPError, URLError
 from sqlalchemy.orm import Session
-from app.services.ws_manager import ws_manager
+
 from app.core.config import (
     ALERT_COOLDOWN_MINUTES,
     ALERT_LED_GPIO,
@@ -16,6 +16,7 @@ from app.core.config import (
 from app.models import User
 from app.services.audit_service import log_security_event
 from app.services.notification_service import save_and_broadcast_notification
+from app.services.ws_manager import ws_manager
 
 _alert_tracker = {
     "is_active": False,
@@ -61,7 +62,6 @@ def _send_brevo_alert_emails(db: Session, subject: str, body: str) -> None:
         with urllib.request.urlopen(req, timeout=10) as resp:
             resp.read()
     except (HTTPError, URLError, Exception):
-        # نتجاهل خطأ الإرسال خارجياً حتى لا يتعطل حفظ القراءات أو بث الإشعارات
         pass
 
 
@@ -70,7 +70,6 @@ def evaluate_and_handle_env_alerts(
     temperature: float | None,
     humidity: float | None,
 ) -> dict:
-    # استيراد داخلي لتجنب الاستيراد الدائري مع control.py
     from app.routers.control import device_state
 
     breaches: list[str] = []
@@ -101,7 +100,23 @@ def evaluate_and_handle_env_alerts(
             message = f"{details_text}. Warning LED on GPIO {ALERT_LED_GPIO} activated."
 
             save_and_broadcast_notification(
-                ws_manager.broadcast_sync({
+                db=db,
+                event_type="ENVIRONMENTAL_ALERT",
+                severity="WARNING",
+                title=title,
+                message=message,
+                target_roles=None,
+            )
+
+            log_security_event(
+                db=db,
+                event_type="ENV_THRESHOLD_ALERT",
+                severity="WARNING",
+                actor="DHT22/GPIO",
+                details=message,
+            )
+
+            ws_manager.broadcast_sync({
                 "type": "environmental_alert",
                 "data": {
                     "severity": "WARNING",
@@ -113,15 +128,6 @@ def evaluate_and_handle_env_alerts(
                     "alert_led_state": True,
                 },
             })
-            )
-
-            log_security_event(
-                db=db,
-                event_type="ENV_THRESHOLD_ALERT",
-                severity="WARNING",
-                actor="DHT22/GPIO",
-                details=message,
-            )
 
             _send_brevo_alert_emails(
                 db=db,
@@ -142,7 +148,6 @@ def evaluate_and_handle_env_alerts(
         device_state["alert_led_state"] = False
         device_state["updated_at"] = now.isoformat().replace("+00:00", "Z")
         _alert_tracker["is_active"] = False
-        from app.services.ws_manager import ws_manager
 
         ws_manager.broadcast_sync({
             "type": "alert_cleared",
@@ -151,7 +156,7 @@ def evaluate_and_handle_env_alerts(
                 "alert_led_state": False,
                 "temperature": temperature,
                 "humidity": humidity,
-            }
+            },
         })
 
     return {

@@ -3,6 +3,9 @@ import hashlib
 import json
 from typing import Any, Optional
 
+from app.database import SessionLocal
+from app.models import PQCTraceRecord
+
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -26,12 +29,57 @@ def _canonical_json_str(obj: Any) -> str:
 
 
 class PQCPipelineTraceStore:
-    """مخزن لآخر مسار Uplink (قراءة) وآخر مسار Downlink (تحكم) مع عرض المفاتيح والتوقيع والتشفير"""
+    """مخزن لآخر مسار Uplink (قراءة) وآخر مسار Downlink (تحكم) مع الحفظ في قاعدة البيانات"""
 
     def __init__(self) -> None:
         self.latest_uplink: Optional[dict[str, Any]] = None
         self.latest_downlink: Optional[dict[str, Any]] = None
         self.latest_keys_info: dict[str, Any] = {}
+
+    def _persist_trace_record(self, trace_key: str, trace_obj: dict[str, Any]) -> None:
+        db = SessionLocal()
+        try:
+            row = (
+                db.query(PQCTraceRecord)
+                .filter(PQCTraceRecord.trace_key == trace_key)
+                .first()
+            )
+            now = datetime.now(timezone.utc)
+            trace_str = json.dumps(trace_obj, ensure_ascii=False)
+            keys_str = json.dumps(self.latest_keys_info, ensure_ascii=False)
+            if row is None:
+                row = PQCTraceRecord(
+                    trace_key=trace_key,
+                    trace_json=trace_str,
+                    keys_json=keys_str,
+                    updated_at=now,
+                )
+                db.add(row)
+            else:
+                row.trace_json = trace_str
+                row.keys_json = keys_str
+                row.updated_at = now
+            db.commit()
+        except Exception:
+            db.rollback()
+        finally:
+            db.close()
+
+    def _load_trace_record(self, trace_key: str) -> Optional[dict[str, Any]]:
+        db = SessionLocal()
+        try:
+            row = (
+                db.query(PQCTraceRecord)
+                .filter(PQCTraceRecord.trace_key == trace_key)
+                .first()
+            )
+            if row and row.trace_json:
+                return json.loads(row.trace_json)
+            return None
+        except Exception:
+            return None
+        finally:
+            db.close()
 
     def set_keys_context(
         self,
@@ -116,8 +164,8 @@ class PQCPipelineTraceStore:
                     "stage": "PLAINTEXT_TELEMETRY",
                     "title_ar": "الرسالة قبل التشفير والتوقيع (Plaintext)",
                     "title_en": "Plaintext Telemetry Before Encryption & Signing",
-                    "description_ar": "القراءة الأصلية القادمة من الحساسات قبل التشفير بـ AES-256-GCM والتوقيع بـ ML-DSA-65.",
-                    "description_en": "Original sensor telemetry payload before AES-256-GCM encryption and ML-DSA-65 signing.",
+                    "description_ar": "القراءة الأصلية القادمة من الحساسات قبل التشفير والتوقيع.",
+                    "description_en": "Original sensor telemetry payload before encryption and signing.",
                     "data": {
                         "plaintext": plaintext_payload,
                         "plaintext_canonical": plaintext_canonical,
@@ -129,8 +177,8 @@ class PQCPipelineTraceStore:
                     "stage": "AES_256_GCM_ENCRYPTED",
                     "title_ar": "الرسالة بعد التشفير (AES-256-GCM)",
                     "title_en": "Encrypted Payload After AES-256-GCM",
-                    "description_ar": "تم تشفير البيانات بمفتاح الجلسة المشترك الناتج عن ML-KEM-768 لإنتاج nonce و ciphertext.",
-                    "description_en": "Payload encrypted with the ML-KEM-768 shared session key into nonce and ciphertext.",
+                    "description_ar": "تم تشفير البيانات بمفتاح الجلسة المشترك لإنتاج nonce و ciphertext.",
+                    "description_en": "Payload encrypted with the session key into nonce and ciphertext.",
                     "data": {
                         "nonce": nonce,
                         "ciphertext": ciphertext,
@@ -148,8 +196,8 @@ class PQCPipelineTraceStore:
                     "stage": "ML_DSA_65_SIGNED_AND_VERIFIED",
                     "title_ar": "البيانات قبل وبعد التوقيع الرقمي والتحقق (ML-DSA-65)",
                     "title_en": "Pre/Post Digital Signature & Server Verification (ML-DSA-65)",
-                    "description_ar": "عرض الظرف الموقّع قبل التوقيع ثم التوقيع الناتج والتحقق من صحته على السيرفر قبل فك التشفير.",
-                    "description_en": "Shows pre-signature envelope, generated ML-DSA-65 signature, and server verification result.",
+                    "description_ar": "عرض البيانات قبل التوقيع ثم التوقيع الناتج والتحقق من صحته قبل فك التشفير.",
+                    "description_en": "Shows data before signing, generated signature, and server verification before decryption.",
                     "data": {
                         "pre_signature_envelope": signed_envelope,
                         "pre_signature_canonical": canonical_signed_str,
@@ -167,8 +215,8 @@ class PQCPipelineTraceStore:
                     "stage": "DECRYPTED_AND_PERSISTED",
                     "title_ar": "فك التشفير وحفظ القراءة في قاعدة البيانات",
                     "title_en": "Decryption & Database Persistence",
-                    "description_ar": "تم التحقق من التوقيع وفك التشفير وحفظ القراءة في قاعدة البيانات وفحص عتبات التنبيه.",
-                    "description_en": "Signature verified, payload decrypted, persisted to database, and checked against alert thresholds.",
+                    "description_ar": "تم التحقق من التوقيع وفك التشفير وحفظ القراءة في قاعدة البيانات.",
+                    "description_en": "Signature verified, payload decrypted, and saved to the database.",
                     "data": {
                         "reading_id": saved_reading_id,
                         "decrypted_payload": plaintext_payload,
@@ -178,6 +226,7 @@ class PQCPipelineTraceStore:
         }
 
         self.latest_uplink = trace
+        self._persist_trace_record("latest_uplink", trace)
         return trace
 
     def record_downlink(
@@ -212,8 +261,8 @@ class PQCPipelineTraceStore:
                     "stage": "COMMAND_RECEIVED_FROM_WEB",
                     "title_ar": "استلام أمر التحكم من الويب",
                     "title_en": "Control Command Received from Web",
-                    "description_ar": "استقبال أمر التحكم الموثّق بـ JWT من لوحة الويب.",
-                    "description_en": "Received JWT-authenticated control command from the web UI.",
+                    "description_ar": "استقبال أمر التحكم الموثّق من لوحة الويب.",
+                    "description_en": "Received authenticated control command from the web dashboard.",
                     "data": {
                         "requested_command": command_input,
                         "actor": actor,
@@ -224,8 +273,8 @@ class PQCPipelineTraceStore:
                     "stage": "STATE_UPDATED_AND_SIGNED",
                     "title_ar": "البيانات قبل وبعد التوقيع الرقمي (ML-DSA-65)",
                     "title_en": "Pre/Post Digital Signature on Control State (ML-DSA-65)",
-                    "description_ar": "عرض الحمولة الموقّعة قبل التوقيع وتوقيع ML-DSA-65 الناتج عن السيرفر.",
-                    "description_en": "Shows payload before signing and the ML-DSA-65 signature generated by the server.",
+                    "description_ar": "عرض الحمولة قبل التوقيع وتوقيع ML-DSA-65 الناتج عن السيرفر.",
+                    "description_en": "Shows payload before signing and ML-DSA-65 signature generated by server.",
                     "data": {
                         "updated_state": updated_state,
                         "pre_signature_payload": signed_payload,
@@ -243,8 +292,8 @@ class PQCPipelineTraceStore:
                     "stage": "READY_FOR_GATEWAY_MQTT_GPIO",
                     "title_ar": "جاهزة للنشر عبر MQTT والتنفيذ على GPIO",
                     "title_en": "Ready for MQTT Delivery & GPIO Execution",
-                    "description_ar": "بوابة الرازبيري تجلب الحالة الموقّعة، تتحقق من التوقيع، وتنشر الأمر عبر MQTT لتنفيذه على الهاردوير.",
-                    "description_en": "Gateway fetches signed state, verifies ML-DSA-65 signature, and publishes over MQTT for GPIO execution.",
+                    "description_ar": "البوابة تجلب الحالة الموقّعة وتتحقق من التوقيع وتنشرها عبر MQTT.",
+                    "description_en": "Gateway fetches signed state, verifies signature, and publishes over MQTT.",
                     "data": {
                         "mqtt_topic": "smarthome/actuators/control",
                         "actuators": {
@@ -257,9 +306,15 @@ class PQCPipelineTraceStore:
         }
 
         self.latest_downlink = trace
+        self._persist_trace_record("latest_downlink", trace)
         return trace
 
     def get_full_trace(self) -> dict[str, Any]:
+        if self.latest_uplink is None:
+            self.latest_uplink = self._load_trace_record("latest_uplink")
+        if self.latest_downlink is None:
+            self.latest_downlink = self._load_trace_record("latest_downlink")
+
         return {
             "keys": self.latest_keys_info,
             "latest_uplink": self.latest_uplink,

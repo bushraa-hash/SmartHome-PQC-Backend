@@ -113,3 +113,14 @@ class DeviceState(Base):
         nullable=False,
         default=lambda: datetime.now(timezone.utc),
     )
+class PQCDeviceSequence(Base):
+    __tablename__ = "pqc_device_sequences"
+
+    id = Column(Integer, primary_key=True, index=True)
+    device_id = Column(String(120), unique=True, index=True, nullable=False)
+    last_sequence_number = Column(Integer, default=0, nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )

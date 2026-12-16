@@ -7,7 +7,7 @@ from app.core.pqc import b64_decode, b64_encode, decrypt_json, verify_signature
 from app.core.pqc_manager import pqc_manager
 from app.core.security import require_roles
 from app.database import get_db
-from app.models import DeviceState, SensorReading, User
+from app.models import DeviceState, PQCDeviceSequence, SensorReading, User
 from app.schemas import SensorReadingResponse
 from app.services.audit_service import log_security_event
 from app.services.alert_service import evaluate_and_handle_env_alerts
@@ -111,6 +111,65 @@ def _sync_actual_light_state(db: Session, actual_light: object) -> dict:
         db.rollback()
 
     return synced
+
+
+def _validate_and_advance_sequence(db: Session, device_id: str, seq_num: object) -> int:
+    if isinstance(seq_num, bool) or not isinstance(seq_num, int) or seq_num <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Missing or invalid positive integer 'sequence_number' in encrypted payload.",
+        )
+
+    seq_row = (
+        db.query(PQCDeviceSequence)
+        .filter(PQCDeviceSequence.device_id == device_id)
+        .first()
+    )
+    if seq_row is None:
+        seq_row = PQCDeviceSequence(
+            device_id=device_id,
+            last_sequence_number=0,
+            updated_at=datetime.now(timezone.utc),
+        )
+        db.add(seq_row)
+        db.flush()
+
+    if seq_num <= seq_row.last_sequence_number:
+        log_security_event(
+            db=db,
+            event_type="PQC_REPLAY_ATTACK_DETECTED",
+            severity="CRITICAL",
+            actor=device_id,
+            details=(
+                f"Replay/stale packet blocked: received sequence_number={seq_num}, "
+                f"expected > {seq_row.last_sequence_number}"
+            ),
+        )
+        ws_manager.broadcast_sync(
+            {
+                "type": "security_alert",
+                "data": {
+                    "severity": "CRITICAL",
+                    "event": "PQC_REPLAY_ATTACK_DETECTED",
+                    "device_id": device_id,
+                    "message": (
+                        f"Replay attack blocked (seq={seq_num}, last_valid={seq_row.last_sequence_number})."
+                    ),
+                },
+            },
+            allowed_roles={"super_admin", "admin"},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Replay attack detected: sequence_number {seq_num} is not greater than "
+                f"last accepted sequence_number {seq_row.last_sequence_number}."
+            ),
+        )
+
+    seq_row.last_sequence_number = seq_num
+    seq_row.updated_at = datetime.now(timezone.utc)
+    return seq_num
 
 
 def _broadcast_telemetry_ws(event_payload: dict) -> None:
@@ -235,6 +294,13 @@ def receive_encrypted_sensor_reading(
             detail="AES-256-GCM decryption failed",
         )
 
+    # 2b. التحقق من الرقم التسلسلي لمنع إعادة إرسال الحزم (Replay Attack)
+    accepted_seq = _validate_and_advance_sequence(
+        db=db,
+        device_id=payload.device_id,
+        seq_num=data.get("sequence_number"),
+    )
+
     # 3. حفظ القراءة في قاعدة البيانات (Neon)
     reading = SensorReading(
         temperature=data.get("temperature"),
@@ -260,6 +326,7 @@ def receive_encrypted_sensor_reading(
 
     # 4. تسجيل التتبع الكامل (قبل التشفير، بعد التشفير، بعد التوقيع، والحفظ)
     plaintext_trace = {
+        "sequence_number": accepted_seq,
         "temperature": reading.temperature,
         "humidity": reading.humidity,
         "motion": reading.motion,
@@ -283,6 +350,7 @@ def receive_encrypted_sensor_reading(
     # 5. بث التحديث الفوري للواجهة عبر WebSocket
     telemetry_data = {
         "device_id": payload.device_id,
+        "sequence_number": accepted_seq,
         "reading_id": reading.id,
         "temperature": reading.temperature,
         "humidity": reading.humidity,
