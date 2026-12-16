@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.core.pqc import b64_decode, decrypt_json, verify_signature
+from app.core.pqc import b64_encode , b64_decode, decrypt_json, verify_signature
 from app.core.pqc_manager import pqc_manager
 from app.core.security import require_roles
 from app.database import get_db
@@ -13,7 +13,7 @@ from app.schemas import SensorReadingResponse
 from app.services.audit_service import log_security_event
 from app.services.alert_service import evaluate_and_handle_env_alerts
 from app.services.pqc_trace_service import pqc_trace_store
-
+from app.services.ws_manager import ws_manager
 
 router = APIRouter(
     prefix="/api/pqc",
@@ -94,22 +94,7 @@ def _sync_actual_light_state(actual_light: object) -> dict:
 
 def _broadcast_telemetry_ws(event_payload: dict) -> None:
     """بث التحديث الفوري عبر ws_manager."""
-    try:
-        from app.services.ws_manager import ws_manager
-
-        broadcast_fn = (
-            getattr(ws_manager, "broadcast", None)
-            or getattr(ws_manager, "broadcast_json", None)
-            or getattr(ws_manager, "broadcast_to_all", None)
-        )
-        if callable(broadcast_fn):
-            try:
-                loop = asyncio.get_running_loop()
-                loop.create_task(broadcast_fn(event_payload))
-            except RuntimeError:
-                asyncio.run(broadcast_fn(event_payload))
-    except Exception:
-        pass
+    ws_manager.broadcast_sync(event_payload)
 
 
 @router.get("/status")
@@ -258,21 +243,35 @@ def receive_encrypted_sensor_reading(
         signature_valid=True,
         saved_reading_id=reading.id,
         timestamp_iso=timestamp_iso,
+        device_dsa_public_key=b64_encode(session["device_dsa_pk"]),
+        shared_key=session["shared_key"],
     )
 
     # 5. بث التحديث الفوري للواجهة عبر WebSocket
-    _broadcast_telemetry_ws(
-        {
-            "type": "telemetry_update",
-            "device_id": payload.device_id,
-            "reading_id": reading.id,
-            "temperature": reading.temperature,
-            "humidity": reading.humidity,
-            "motion": reading.motion,
-            "timestamp": timestamp_iso,
-            **synced_light,
-        }
-    )
+    
+    telemetry_data = {
+       "device_id": payload.device_id,
+       "reading_id": reading.id,
+       "temperature": reading.temperature,
+       "humidity": reading.humidity,
+       "motion": reading.motion,
+       "dht_available": data.get("dht_available"),
+       "temperature_valid": data.get("temperature_valid"),
+       "humidity_valid": data.get("humidity_valid"),
+       "light_state": data.get("light_state"),
+       "alert_led_state": data.get("alert_led_state"),
+       "mode": data.get("mode"),
+      **synced_light,
+    }
+
+    _broadcast_telemetry_ws({
+        "type": "telemetry_update",
+         "data": telemetry_data,
+
+    # Compatibility with the previous flat event structure
+         **telemetry_data,
+    })
+
 
     evaluate_and_handle_env_alerts(
         db=db,

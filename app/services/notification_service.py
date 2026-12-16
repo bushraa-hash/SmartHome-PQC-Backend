@@ -1,3 +1,4 @@
+
 from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
@@ -13,7 +14,12 @@ def save_and_broadcast_notification(
     severity: str = "INFO",
     target_roles: list[str] | None = None,
 ) -> Notification:
-    roles_str = ",".join(target_roles) if target_roles else None
+
+    roles_str = (
+        ",".join(target_roles)
+        if target_roles
+        else None
+    )
 
     notif = Notification(
         event_type=event_type,
@@ -24,21 +30,24 @@ def save_and_broadcast_notification(
         is_read=False,
         created_at=datetime.now(timezone.utc),
     )
+
     db.add(notif)
     db.commit()
     db.refresh(notif)
 
-    allowed_set = set(target_roles) if target_roles else None
-    ws_manager.broadcast_sync(
-        {
-            "id": notif.id,
-            "type": notif.event_type,
-            "severity": notif.severity,
-            "title": notif.title,
-            "message": notif.message,
-            "is_read": notif.is_read,
-        },
-        allowed_roles=allowed_set,
-    )
+    notification_data = {
+        "id": notif.id,
+        "event_type": notif.event_type,
+        "severity": notif.severity,
+        "title": notif.title,
+        "message": notif.message,
+        "is_read": notif.is_read,
+        "created_at": notif.created_at.isoformat(),
+    }
+
+    ws_manager.broadcast_sync({
+        "type": "notification",
+        "data": notification_data,
+    }, allowed_roles=set(target_roles) if target_roles else None)
 
     return notif

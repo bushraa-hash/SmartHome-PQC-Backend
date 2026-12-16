@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import Any
-
+from app.services.pqc_trace_service import pqc_trace_store
 from app.core.pqc import (
     b64_decode,
     b64_encode,
@@ -20,6 +20,10 @@ class PQCManager:
     def __init__(self):
         self.server_kem_ek, self.server_kem_dk = generate_kem_keypair()
         self.server_dsa_pk, self.server_dsa_sk = generate_dsa_keypair()
+        pqc_trace_store.set_keys_context(
+          server_kem_public_key=b64_encode(self.server_kem_ek),
+          server_dsa_public_key=b64_encode(self.server_dsa_pk),
+        )
         # تخزين جلسات الأجهزة: { device_id: {"shared_key": bytes, "device_dsa_pk": bytes, "handshake_at": str} }
         self.sessions: dict[str, dict[str, Any]] = {}
 
@@ -48,6 +52,11 @@ class PQCManager:
             "device_dsa_pk": device_dsa_pk,
             "handshake_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         }
+        pqc_trace_store.set_keys_context(
+            device_dsa_public_key=device_dsa_public_key_b64,
+            shared_key=shared_key,
+            handshake_at=self.sessions[device_id]["handshake_at"],
+        )
 
         confirmation = {
             "status": "handshake_complete",

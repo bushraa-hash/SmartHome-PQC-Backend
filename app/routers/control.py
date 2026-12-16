@@ -3,11 +3,12 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
-
+from app.core.pqc import b64_encode
 from app.core.pqc_manager import pqc_manager
 from app.core.security import require_roles
 from app.database import get_db
 from app.models import SensorReading, User
+from app.services import ws_manager
 from app.services.audit_service import log_security_event
 from app.services.pqc_trace_service import pqc_trace_store
 
@@ -136,6 +137,7 @@ def update_control_state(
         updated_state=dict(device_state),
         signed_payload=signed_payload,
         signature=signature,
+        server_dsa_public_key=b64_encode(pqc_manager.server_dsa_pk),
     )
 
     log_security_event(
@@ -145,6 +147,18 @@ def update_control_state(
         actor=actor_name,
         details=f"Mode={device_state['mode']}, Light={'ON' if device_state['light_state'] else 'OFF'}",
     )
+
+    ws_manager.broadcast_sync({
+       "type": "device_state_update",
+       "data": {
+          "mode": device_state["mode"],
+          "light_state": device_state["light_state"],
+          "actual_light_state": device_state["actual_light_state"],
+          "alert_led_state": device_state["alert_led_state"],
+          "updated_at": device_state["updated_at"],
+        }
+    })
+
     return {
         "message": "Command applied successfully",
         "raspberry_pi_online": True,

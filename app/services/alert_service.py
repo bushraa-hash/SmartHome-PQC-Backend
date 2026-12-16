@@ -136,6 +136,17 @@ def evaluate_and_handle_env_alerts(
         device_state["alert_led_state"] = False
         device_state["updated_at"] = now.isoformat().replace("+00:00", "Z")
         _alert_tracker["is_active"] = False
+        from app.services.ws_manager import ws_manager
+
+        ws_manager.broadcast_sync({
+            "type": "alert_cleared",
+            "data": {
+                "message": "Environmental conditions returned to normal",
+                "alert_led_state": False,
+                "temperature": temperature,
+                "humidity": humidity,
+            }
+        })
 
     return {
         "alert_triggered": False,
