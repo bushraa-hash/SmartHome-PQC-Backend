@@ -3,7 +3,7 @@ import json
 import urllib.request
 from urllib.error import HTTPError, URLError
 from sqlalchemy.orm import Session
-
+from app.services.ws_manager import ws_manager
 from app.core.config import (
     ALERT_COOLDOWN_MINUTES,
     ALERT_LED_GPIO,
@@ -101,12 +101,18 @@ def evaluate_and_handle_env_alerts(
             message = f"{details_text}. Warning LED on GPIO {ALERT_LED_GPIO} activated."
 
             save_and_broadcast_notification(
-                db=db,
-                event_type="ENVIRONMENTAL_ALERT",
-                severity="WARNING",
-                title=title,
-                message=message,
-                target_roles=None,
+                ws_manager.broadcast_sync({
+                "type": "environmental_alert",
+                "data": {
+                    "severity": "WARNING",
+                    "title": title,
+                    "message": message,
+                    "temperature": temperature,
+                    "humidity": humidity,
+                    "breaches": breaches,
+                    "alert_led_state": True,
+                },
+            })
             )
 
             log_security_event(

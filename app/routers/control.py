@@ -3,11 +3,12 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+
 from app.core.pqc import b64_encode
 from app.core.pqc_manager import pqc_manager
 from app.core.security import require_roles
 from app.database import get_db
-from app.models import SensorReading, User
+from app.models import DeviceState, SensorReading, User
 from app.services import ws_manager
 from app.services.audit_service import log_security_event
 from app.services.pqc_trace_service import pqc_trace_store
@@ -32,6 +33,58 @@ device_state = {
 class ControlCommand(BaseModel):
     mode: Optional[Literal["AUTO", "MANUAL"]] = None
     light_state: Optional[bool] = None
+
+
+def _serialize_utc(dt: datetime | None) -> str:
+    if dt is None:
+        dt = datetime.now(timezone.utc)
+    elif dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return dt.isoformat().replace("+00:00", "Z")
+
+
+def sync_device_state_from_db(db: Session) -> dict:
+    row = db.query(DeviceState).order_by(DeviceState.id.asc()).first()
+    if row is None:
+        now = datetime.now(timezone.utc)
+        row = DeviceState(
+            mode=device_state["mode"],
+            light_state=bool(device_state["light_state"]),
+            actual_light_state=bool(device_state["actual_light_state"]),
+            alert_led_state=bool(device_state["alert_led_state"]),
+            updated_at=now,
+        )
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+
+    device_state["mode"] = row.mode
+    device_state["light_state"] = bool(row.light_state)
+    device_state["actual_light_state"] = bool(row.actual_light_state)
+    device_state["alert_led_state"] = bool(row.alert_led_state)
+    device_state["updated_at"] = _serialize_utc(row.updated_at)
+    return device_state
+
+
+def persist_device_state(db: Session) -> dict:
+    row = db.query(DeviceState).order_by(DeviceState.id.asc()).first()
+    now = datetime.now(timezone.utc)
+    if row is None:
+        row = DeviceState(updated_at=now)
+        db.add(row)
+
+    row.mode = device_state["mode"]
+    row.light_state = bool(device_state["light_state"])
+    row.actual_light_state = bool(device_state["actual_light_state"])
+    row.alert_led_state = bool(device_state["alert_led_state"])
+    row.updated_at = now
+    db.commit()
+    db.refresh(row)
+
+    device_state["updated_at"] = _serialize_utc(row.updated_at)
+    return device_state
 
 
 def _get_pi_connection_status(db: Session) -> tuple[bool, Optional[float], str]:
@@ -64,8 +117,9 @@ def _get_pi_connection_status(db: Session) -> tuple[bool, Optional[float], str]:
 
 
 @router.get("/state")
-def get_control_state():
+def get_control_state(db: Session = Depends(get_db)):
     """الرازبيري والواجهة بيطلبوا هذا الرابط لمعرفة الوضع الحالي وحالة الضوء (موقّع بـ ML-DSA-65)"""
+    sync_device_state_from_db(db)
     payload = {
         "mode": device_state["mode"],
         "light_state": device_state["light_state"],
@@ -85,6 +139,8 @@ def update_control_state(
     current_user: User = Depends(require_roles("super_admin", "admin", "normal_user")),
 ):
     """إرسال أمر لتغيير الوضع (AUTO/MANUAL) أو تشغيل/إطفاء الضوء (محمي بـ JWT ويشترط اتصال الرازبيري)"""
+    sync_device_state_from_db(db)
+
     pi_online, seconds_since_last, status_msg = _get_pi_connection_status(db)
     if not pi_online:
         raise HTTPException(
@@ -117,7 +173,7 @@ def update_control_state(
             )
         device_state["light_state"] = command.light_state
 
-    device_state["updated_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    persist_device_state(db)
 
     actor_name = getattr(current_user, "email", None) or getattr(current_user, "username", "dashboard")
 
@@ -149,13 +205,13 @@ def update_control_state(
     )
 
     ws_manager.broadcast_sync({
-       "type": "device_state_update",
-       "data": {
-          "mode": device_state["mode"],
-          "light_state": device_state["light_state"],
-          "actual_light_state": device_state["actual_light_state"],
-          "alert_led_state": device_state["alert_led_state"],
-          "updated_at": device_state["updated_at"],
+        "type": "device_state_update",
+        "data": {
+            "mode": device_state["mode"],
+            "light_state": device_state["light_state"],
+            "actual_light_state": device_state["actual_light_state"],
+            "alert_led_state": device_state["alert_led_state"],
+            "updated_at": device_state["updated_at"],
         }
     })
 

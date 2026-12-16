@@ -99,3 +99,17 @@ class Notification(Base):
         nullable=False,
         default=lambda: datetime.now(timezone.utc),
     )
+
+class DeviceState(Base):
+    __tablename__ = "device_states"
+
+    id = Column(Integer, primary_key=True, index=True)
+    mode = Column(String(20), default="AUTO", nullable=False)
+    light_state = Column(Boolean, default=False, nullable=False)
+    actual_light_state = Column(Boolean, default=False, nullable=False)
+    alert_led_state = Column(Boolean, default=False, nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )

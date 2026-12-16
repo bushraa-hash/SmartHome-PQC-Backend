@@ -1,14 +1,13 @@
-import asyncio
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.core.pqc import b64_encode , b64_decode, decrypt_json, verify_signature
+from app.core.pqc import b64_decode, b64_encode, decrypt_json, verify_signature
 from app.core.pqc_manager import pqc_manager
 from app.core.security import require_roles
 from app.database import get_db
-from app.models import SensorReading, User
+from app.models import DeviceState, SensorReading, User
 from app.schemas import SensorReadingResponse
 from app.services.audit_service import log_security_event
 from app.services.alert_service import evaluate_and_handle_env_alerts
@@ -67,27 +66,49 @@ def _build_pi_status(db: Session) -> dict:
     }
 
 
-def _sync_actual_light_state(actual_light: object) -> dict:
-    """تحديث الحالة الفعلية للضوء في device_state دون كسر وضع MANUAL."""
+def _sync_actual_light_state(db: Session, actual_light: object) -> dict:
+    """تحديث الحالة الفعلية للضوء في device_state وقاعدة البيانات دون كسر وضع MANUAL."""
     if not isinstance(actual_light, bool):
         return {}
 
     synced = {"actual_light_state": actual_light}
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat().replace("+00:00", "Z")
 
     try:
         from app.routers import control as control_router
 
         state = getattr(control_router, "device_state", None)
+        row = db.query(DeviceState).order_by(DeviceState.id.asc()).first()
+        if row is None:
+            row = DeviceState(
+                mode=state.get("mode", "AUTO") if isinstance(state, dict) else "AUTO",
+                light_state=actual_light,
+                actual_light_state=actual_light,
+                alert_led_state=bool(state.get("alert_led_state", False)) if isinstance(state, dict) else False,
+                updated_at=now,
+            )
+            db.add(row)
+        else:
+            row.actual_light_state = actual_light
+            if row.mode == "AUTO":
+                row.light_state = actual_light
+            row.updated_at = now
+
+        db.commit()
+        db.refresh(row)
+
         if isinstance(state, dict):
-            state["actual_light_state"] = actual_light
-            current_mode = state.get("mode", "AUTO")
-            if current_mode == "AUTO":
-                state["light_state"] = actual_light
-            state["updated_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-            synced["mode"] = current_mode
-            synced["light_state"] = state.get("light_state", actual_light)
+            state["mode"] = row.mode
+            state["actual_light_state"] = bool(row.actual_light_state)
+            state["light_state"] = bool(row.light_state)
+            state["alert_led_state"] = bool(row.alert_led_state)
+            state["updated_at"] = now_iso
+
+        synced["mode"] = row.mode
+        synced["light_state"] = bool(row.light_state)
     except Exception:
-        pass
+        db.rollback()
 
     return synced
 
@@ -184,6 +205,18 @@ def receive_encrypted_sensor_reading(
             actor=payload.device_id,
             details="Invalid ML-DSA-65 (Dilithium) signature — possible MITM tampering attack blocked!",
         )
+        ws_manager.broadcast_sync(
+            {
+                "type": "security_alert",
+                "data": {
+                    "severity": "CRITICAL",
+                    "event": "PQC_TAMPERING_DETECTED",
+                    "device_id": payload.device_id,
+                    "message": "Invalid ML-DSA-65 signature. Packet rejected.",
+                },
+            },
+            allowed_roles={"super_admin", "admin"},
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Invalid ML-DSA-65 (Dilithium) signature — possible tampering detected!",
@@ -213,7 +246,7 @@ def receive_encrypted_sensor_reading(
     db.refresh(reading)
 
     # 3b. مزامنة حالة الضوء الفعلية القادمة من الهاردوير (خصوصاً في وضع AUTO)
-    synced_light = _sync_actual_light_state(data.get("light_state"))
+    synced_light = _sync_actual_light_state(db, data.get("light_state"))
 
     timestamp_iso = (
         reading.timestamp.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -248,30 +281,26 @@ def receive_encrypted_sensor_reading(
     )
 
     # 5. بث التحديث الفوري للواجهة عبر WebSocket
-    
     telemetry_data = {
-       "device_id": payload.device_id,
-       "reading_id": reading.id,
-       "temperature": reading.temperature,
-       "humidity": reading.humidity,
-       "motion": reading.motion,
-       "dht_available": data.get("dht_available"),
-       "temperature_valid": data.get("temperature_valid"),
-       "humidity_valid": data.get("humidity_valid"),
-       "light_state": data.get("light_state"),
-       "alert_led_state": data.get("alert_led_state"),
-       "mode": data.get("mode"),
-      **synced_light,
+        "device_id": payload.device_id,
+        "reading_id": reading.id,
+        "temperature": reading.temperature,
+        "humidity": reading.humidity,
+        "motion": reading.motion,
+        "dht_available": data.get("dht_available"),
+        "temperature_valid": data.get("temperature_valid"),
+        "humidity_valid": data.get("humidity_valid"),
+        "light_state": data.get("light_state"),
+        "alert_led_state": data.get("alert_led_state"),
+        "mode": data.get("mode"),
+        **synced_light,
     }
 
     _broadcast_telemetry_ws({
         "type": "telemetry_update",
-         "data": telemetry_data,
-
-    # Compatibility with the previous flat event structure
-         **telemetry_data,
+        "data": telemetry_data,
+        **telemetry_data,
     })
-
 
     evaluate_and_handle_env_alerts(
         db=db,
