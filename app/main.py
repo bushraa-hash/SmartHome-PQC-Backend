@@ -1,20 +1,21 @@
+import asyncio
 import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
 
 from app.core.security import hash_password
 from app.database import Base, SessionLocal, engine
 from app.models import Device, User
-from app.routers import auth, control, devices, logs, pqc, sensors , notifications , ws , room
-from sqlalchemy import text
+from app.routers import auth, control, devices, logs, notifications, pqc, room, sensors, ws
+from app.services.pi_monitor import monitor_raspberry_pi
 
 with engine.begin() as conn:
-        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ NULL"))
-        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS session_expires_at TIMESTAMPTZ NULL"))
+    conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ NULL"))
+    conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS session_expires_at TIMESTAMPTZ NULL"))
 
-        
 
 def seed_devices():
     db = SessionLocal()
@@ -116,14 +117,22 @@ async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
     seed_devices()
     seed_admin()
-    yield
+    monitor_task = asyncio.create_task(monitor_raspberry_pi())
+    try:
+        yield
+    finally:
+        monitor_task.cancel()
+        try:
+            await monitor_task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(
     title="SmartHome-PQC API",
     description="Backend API for a Raspberry Pi 5 Smart Home System",
     version="1.0.0",
-    lifespan=lifespan
+    lifespan=lifespan,
 )
 
 # إعداد CORS موحّد يسمح بالاتصال من localhost ومن أي دومين أونلاين للفرونت إند
@@ -145,6 +154,7 @@ app.include_router(notifications.router)
 app.include_router(ws.router)
 app.include_router(room.router)
 
+
 @app.get("/")
 def root():
     return {
@@ -157,3 +167,4 @@ def health_check():
     return {
         "status": "healthy"
     }
+
