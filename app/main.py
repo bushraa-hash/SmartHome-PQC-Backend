@@ -142,10 +142,15 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# إعداد CORS موحّد يسمح بالاتصال من localhost ومن أي دومين أونلاين للفرونت إند
+# إعداد CORS
+allowed_origins = [
+    "http://127.0.0.1:5500",
+    "http://localhost:5500",
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=".*",
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
