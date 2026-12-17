@@ -124,3 +124,17 @@ class PQCDeviceSequence(Base):
         nullable=False,
         default=lambda: datetime.now(timezone.utc),
     )
+
+    
+class PQCTraceRecord(Base):
+    __tablename__ = "pqc_traces"
+
+    id = Column(Integer, primary_key=True, index=True)
+    trace_key = Column(String(32), unique=True, index=True, nullable=False)
+    trace_json = Column(String, nullable=False)
+    keys_json = Column(String, nullable=True)
+    updated_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
