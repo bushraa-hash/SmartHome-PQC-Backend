@@ -216,17 +216,19 @@ def update_control_state(
         ),
     )
 
-    ws_manager.broadcast_sync({
-        "type": "device_state_update",
-        "data": {
-            "mode": device_state["mode"],
-            "light_state": device_state["light_state"],
-            "actual_light_state": device_state["actual_light_state"],
-            "alert_led_state": device_state["alert_led_state"],
-            "command_seq": device_state["command_seq"],
-            "updated_at": device_state["updated_at"],
-        }
-    })
+    broadcast_fn = getattr(ws_manager, "broadcast_sync", None)
+    if callable(broadcast_fn):
+        broadcast_fn({
+            "type": "device_state_update",
+            "data": {
+                "mode": device_state["mode"],
+                "light_state": device_state["light_state"],
+                "actual_light_state": device_state["actual_light_state"],
+                "alert_led_state": device_state["alert_led_state"],
+                "command_seq": device_state["command_seq"],
+                "updated_at": device_state["updated_at"],
+            }
+        })
 
     return {
         "message": "Command applied successfully",
