@@ -34,9 +34,11 @@ class NotificationResponse(BaseModel):
 def _role_filter(role: str):
     return or_(
         Notification.target_roles.is_(None),
-        Notification.target_roles.contains(role),
+        Notification.target_roles == role,
+        Notification.target_roles.startswith(role + ","),
+        Notification.target_roles.endswith("," + role),
+        Notification.target_roles.contains("," + role + ","),
     )
-
 
 # 1. GET /api/notifications - جلب الإشعارات
 @router.get("", response_model=list[NotificationResponse])
