@@ -26,6 +26,7 @@ device_state = {
     "light_state": False,        # True = ON, False = OFF
     "actual_light_state": False, # الحالة الفعلية للريلاي القادمة من Raspberry Pi
     "alert_led_state": False,    # True = ON (تنبيه حرارة/رطوبة), False = OFF
+    "command_seq": 0,            # رقم تسلسلي لأوامر التحكم لمنع إعادة التنفيذ
     "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 }
 
@@ -124,6 +125,7 @@ def get_control_state(db: Session = Depends(get_db)):
         "mode": device_state["mode"],
         "light_state": device_state["light_state"],
         "alert_led_state": device_state["alert_led_state"],
+        "command_seq": device_state["command_seq"],
     }
     signature = pqc_manager.sign_payload(payload)
     return {
@@ -173,6 +175,7 @@ def update_control_state(
             )
         device_state["light_state"] = command.light_state
 
+    device_state["command_seq"] = int(device_state.get("command_seq", 0)) + 1
     persist_device_state(db)
 
     actor_name = getattr(current_user, "email", None) or getattr(current_user, "username", "dashboard")
@@ -181,6 +184,7 @@ def update_control_state(
         "mode": device_state["mode"],
         "light_state": device_state["light_state"],
         "alert_led_state": device_state["alert_led_state"],
+        "command_seq": device_state["command_seq"],
     }
     signature = pqc_manager.sign_payload(signed_payload)
 
@@ -201,7 +205,11 @@ def update_control_state(
         event_type="CONTROL_COMMAND",
         severity="INFO",
         actor=actor_name,
-        details=f"Mode={device_state['mode']}, Light={'ON' if device_state['light_state'] else 'OFF'}",
+        details=(
+            f"Mode={device_state['mode']}, "
+            f"Light={'ON' if device_state['light_state'] else 'OFF'}, "
+            f"Seq={device_state['command_seq']}"
+        ),
     )
 
     ws_manager.broadcast_sync({
@@ -211,6 +219,7 @@ def update_control_state(
             "light_state": device_state["light_state"],
             "actual_light_state": device_state["actual_light_state"],
             "alert_led_state": device_state["alert_led_state"],
+            "command_seq": device_state["command_seq"],
             "updated_at": device_state["updated_at"],
         }
     })
