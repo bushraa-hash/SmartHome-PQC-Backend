@@ -30,3 +30,8 @@ ALERT_LED_GPIO = int(os.getenv("ALERT_LED_GPIO", "23"))
 BREVO_API_KEY = os.getenv("BREVO_API_KEY", "").strip()
 BREVO_SENDER_EMAIL = os.getenv("BREVO_SENDER_EMAIL", "").strip()
 BREVO_SENDER_NAME = os.getenv("BREVO_SENDER_NAME", "SmartHome-PQC Alert").strip()
+
+_raw_allowed_devices = os.getenv("ALLOWED_PQC_DEVICE_IDS", "rpi5-smarthome-01")
+ALLOWED_PQC_DEVICE_IDS: set[str] = {
+    d.strip() for d in _raw_allowed_devices.split(",") if d.strip()
+}

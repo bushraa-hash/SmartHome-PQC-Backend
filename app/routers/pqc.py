@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+from app.core.config import ALLOWED_PQC_DEVICE_IDS
 
 from app.core.pqc import b64_decode, b64_encode, decrypt_json, verify_signature
 from app.core.pqc_manager import pqc_manager
@@ -213,11 +214,28 @@ def get_pqc_public_keys():
 
 
 @router.post("/handshake")
-def pqc_handshake(req: HandshakeRequest):
+def pqc_handshake(
+    req: HandshakeRequest,
+    db: Session = Depends(get_db),
+):
     """إتمام تبادل المفاتيح (ML-KEM-768) وتسجيل مفتاح التوقيع العام للرازبيري"""
+    clean_device_id = (req.device_id or "").strip()
+    if not clean_device_id or clean_device_id not in ALLOWED_PQC_DEVICE_IDS:
+        log_security_event(
+            db=db,
+            event_type="PQC_UNAUTHORIZED_DEVICE_HANDSHAKE",
+            severity="WARNING",
+            actor=req.device_id,
+            details=f"Rejected PQC handshake from unauthorized device_id='{req.device_id}'",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Device is not authorized for PQC handshake",
+        )
+
     try:
         return pqc_manager.complete_handshake(
-            device_id=req.device_id,
+            device_id=clean_device_id,
             kem_ciphertext_b64=req.kem_ciphertext,
             device_dsa_public_key_b64=req.device_dsa_public_key,
         )
@@ -226,7 +244,6 @@ def pqc_handshake(req: HandshakeRequest):
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"PQC Handshake failed: {err}",
         )
-
 
 @router.post(
     "/sensors/readings",
