@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import inspect, text
 
 from app.core.security import hash_password
 from app.database import Base, SessionLocal, engine
@@ -11,14 +12,17 @@ from app.models import Device, User
 from app.routers import auth, control, devices, logs, notifications, pqc, room, sensors, ws
 from app.services.pi_monitor import monitor_raspberry_pi
 
-from sqlalchemy import inspect, text
-
 with engine.begin() as conn:
     if engine.dialect.name == "postgresql":
         inspector = inspect(conn)
         if inspector.has_table("users"):
             conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ NULL"))
             conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS session_expires_at TIMESTAMPTZ NULL"))
+        if inspector.has_table("device_states"):
+            conn.execute(
+                text("ALTER TABLE device_states ADD COLUMN IF NOT EXISTS command_seq INTEGER NOT NULL DEFAULT 0")
+            )
+
 
 def seed_devices():
     db = SessionLocal()
@@ -170,4 +174,3 @@ def health_check():
     return {
         "status": "healthy"
     }
-

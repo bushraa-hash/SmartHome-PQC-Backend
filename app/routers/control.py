@@ -26,7 +26,7 @@ device_state = {
     "light_state": False,        # True = ON, False = OFF
     "actual_light_state": False, # الحالة الفعلية للريلاي القادمة من Raspberry Pi
     "alert_led_state": False,    # True = ON (تنبيه حرارة/رطوبة), False = OFF
-    "command_seq": 0,            # رقم تسلسلي لأوامر التحكم لمنع إعادة التنفيذ
+    "command_seq": 0,            # رقم تسلسلي لأوامر التحكم محفوظ في قاعدة البيانات
     "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 }
 
@@ -55,6 +55,7 @@ def sync_device_state_from_db(db: Session) -> dict:
             light_state=bool(device_state["light_state"]),
             actual_light_state=bool(device_state["actual_light_state"]),
             alert_led_state=bool(device_state["alert_led_state"]),
+            command_seq=int(device_state.get("command_seq", 0)),
             updated_at=now,
         )
         db.add(row)
@@ -65,6 +66,7 @@ def sync_device_state_from_db(db: Session) -> dict:
     device_state["light_state"] = bool(row.light_state)
     device_state["actual_light_state"] = bool(row.actual_light_state)
     device_state["alert_led_state"] = bool(row.alert_led_state)
+    device_state["command_seq"] = int(row.command_seq or 0)
     device_state["updated_at"] = _serialize_utc(row.updated_at)
     return device_state
 
@@ -80,10 +82,12 @@ def persist_device_state(db: Session) -> dict:
     row.light_state = bool(device_state["light_state"])
     row.actual_light_state = bool(device_state["actual_light_state"])
     row.alert_led_state = bool(device_state["alert_led_state"])
+    row.command_seq = int(device_state.get("command_seq", 0))
     row.updated_at = now
     db.commit()
     db.refresh(row)
 
+    device_state["command_seq"] = int(row.command_seq or 0)
     device_state["updated_at"] = _serialize_utc(row.updated_at)
     return device_state
 

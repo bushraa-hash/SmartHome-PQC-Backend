@@ -73,6 +73,7 @@ class User(Base):
     last_login_at = Column(DateTime(timezone=True), nullable=True)
     session_expires_at = Column(DateTime(timezone=True), nullable=True)
 
+
 class SecurityLog(Base):
     __tablename__ = "security_logs"
 
@@ -100,6 +101,7 @@ class Notification(Base):
         default=lambda: datetime.now(timezone.utc),
     )
 
+
 class DeviceState(Base):
     __tablename__ = "device_states"
 
@@ -108,11 +110,14 @@ class DeviceState(Base):
     light_state = Column(Boolean, default=False, nullable=False)
     actual_light_state = Column(Boolean, default=False, nullable=False)
     alert_led_state = Column(Boolean, default=False, nullable=False)
+    command_seq = Column(Integer, default=0, nullable=False)
     updated_at = Column(
         DateTime(timezone=True),
         nullable=False,
         default=lambda: datetime.now(timezone.utc),
     )
+
+
 class PQCDeviceSequence(Base):
     __tablename__ = "pqc_device_sequences"
 
@@ -125,7 +130,7 @@ class PQCDeviceSequence(Base):
         default=lambda: datetime.now(timezone.utc),
     )
 
-    
+
 class PQCTraceRecord(Base):
     __tablename__ = "pqc_traces"
 
