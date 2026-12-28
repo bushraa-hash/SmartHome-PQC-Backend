@@ -162,10 +162,14 @@ def _validate_and_advance_sequence(db: Session, device_id: str, seq_num: object)
         )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                f"Replay attack detected: sequence_number {seq_num} is not greater than "
-                f"last accepted sequence_number {seq_row.last_sequence_number}."
-            ),
+            detail={
+             "error": "REPLAY_ATTACK_DETECTED",
+             "message": (
+                 f"Replay attack detected: sequence_number {seq_num} is not greater than "
+                 f"last accepted sequence_number {seq_row.last_sequence_number}."
+             ),
+             "last_sequence_number": seq_row.last_sequence_number,
+         },
         )
 
     seq_row.last_sequence_number = seq_num
