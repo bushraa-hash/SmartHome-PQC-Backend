@@ -255,6 +255,15 @@ class PQCPipelineTraceStore:
                 "transport": "HTTPS + MQTT",
             },
             "keys": self.latest_keys_info,
+            "gateway_verification": {
+                "status": "pending",
+                "device_id": None,
+                "command_seq": signed_payload.get("command_seq"),
+                "signature_valid": None,
+                "sequence_valid": None,
+                "verified_at": None,
+                "detail": "Waiting for Raspberry Pi gateway (pqc_mqtt_gateway.py) verification report.",
+            },
             "steps": [
                 {
                     "step": 1,
@@ -308,6 +317,76 @@ class PQCPipelineTraceStore:
         self.latest_downlink = trace
         self._persist_trace_record("latest_downlink", trace)
         return trace
+
+    def record_downlink_verification(
+        self,
+        *,
+        device_id: str,
+        command_seq: int,
+        signature_valid: bool,
+        sequence_valid: bool = True,
+        verified_at: Optional[str] = None,
+        detail: Optional[str] = None,
+    ) -> dict[str, Any]:
+        if self.latest_downlink is None:
+            self.latest_downlink = self._load_trace_record("latest_downlink")
+
+        reported_at = verified_at or _utc_now_iso()
+        overall_valid = bool(signature_valid and sequence_valid)
+        status_label = "verified_valid" if overall_valid else "verification_failed"
+
+        verification_obj = {
+            "status": status_label,
+            "device_id": device_id,
+            "command_seq": command_seq,
+            "signature_valid": bool(signature_valid),
+            "sequence_valid": bool(sequence_valid),
+            "verified_at": reported_at,
+            "detail": detail
+            or (
+                "Gateway verified ML-DSA-65 signature and command_seq."
+                if overall_valid
+                else "Gateway rejected control command during PQC/sequence verification."
+            ),
+        }
+
+        if self.latest_downlink is None:
+            self.latest_downlink = {
+                "direction": "downlink",
+                "actor": device_id,
+                "timestamp": reported_at,
+                "algorithms": {
+                    "signature": "ML-DSA-65",
+                    "transport": "HTTPS + MQTT",
+                },
+                "keys": self.latest_keys_info,
+                "gateway_verification": verification_obj,
+                "steps": [],
+            }
+        else:
+            self.latest_downlink["gateway_verification"] = verification_obj
+            steps = list(self.latest_downlink.get("steps") or [])
+            step_4 = {
+                "step": 4,
+                "stage": "GATEWAY_SIGNATURE_VERIFICATION",
+                "title_ar": "نتيجة التحقق من التوقيع على بوابة الرازبيري (ML-DSA-65)",
+                "title_en": "Raspberry Pi Gateway Signature & Sequence Verification",
+                "description_ar": "تقرير التحقق الفعلي الوارد من pqc_mqtt_gateway.py على الرازبيري.",
+                "description_en": "Verification report received from pqc_mqtt_gateway.py on Raspberry Pi.",
+                "data": verification_obj,
+            }
+            replaced = False
+            for idx, item in enumerate(steps):
+                if isinstance(item, dict) and item.get("step") == 4:
+                    steps[idx] = step_4
+                    replaced = True
+                    break
+            if not replaced:
+                steps.append(step_4)
+            self.latest_downlink["steps"] = steps
+
+        self._persist_trace_record("latest_downlink", self.latest_downlink)
+        return self.latest_downlink
 
     def get_full_trace(self) -> dict[str, Any]:
         if self.latest_uplink is None:

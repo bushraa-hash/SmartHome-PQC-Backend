@@ -2,16 +2,16 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
-from app.core.config import ALLOWED_PQC_DEVICE_IDS
 
+from app.core.config import ALLOWED_PQC_DEVICE_IDS
 from app.core.pqc import b64_decode, b64_encode, decrypt_json, verify_signature
 from app.core.pqc_manager import pqc_manager
 from app.core.security import require_roles
 from app.database import get_db
 from app.models import DeviceState, PQCDeviceSequence, SensorReading, User
-from app.schemas import SensorReadingResponse
-from app.services.audit_service import log_security_event
+from app.schemas import ControlVerificationReport, SensorReadingResponse
 from app.services.alert_service import evaluate_and_handle_env_alerts
+from app.services.audit_service import log_security_event
 from app.services.pqc_trace_service import pqc_trace_store
 from app.services.ws_manager import ws_manager
 
@@ -163,13 +163,13 @@ def _validate_and_advance_sequence(db: Session, device_id: str, seq_num: object)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={
-             "error": "REPLAY_ATTACK_DETECTED",
-             "message": (
-                 f"Replay attack detected: sequence_number {seq_num} is not greater than "
-                 f"last accepted sequence_number {seq_row.last_sequence_number}."
-             ),
-             "last_sequence_number": seq_row.last_sequence_number,
-         },
+                "error": "REPLAY_ATTACK_DETECTED",
+                "message": (
+                    f"Replay attack detected: sequence_number {seq_num} is not greater than "
+                    f"last accepted sequence_number {seq_row.last_sequence_number}."
+                ),
+                "last_sequence_number": seq_row.last_sequence_number,
+            },
         )
 
     seq_row.last_sequence_number = seq_num
@@ -211,6 +211,110 @@ def get_latest_pqc_trace(
     }
 
 
+@router.post("/control/verification", status_code=status.HTTP_200_OK)
+def receive_control_verification(
+    report: ControlVerificationReport,
+    db: Session = Depends(get_db),
+):
+    """استقبال تقرير التحقق من توقيع ML-DSA-65 و command_seq من بوابة الرازبيري وتحديث latest_downlink"""
+    clean_device_id = (report.device_id or "").strip()
+    if not clean_device_id or clean_device_id not in ALLOWED_PQC_DEVICE_IDS:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Device is not authorized to submit control verification reports",
+        )
+
+    session = pqc_manager.get_session(clean_device_id)
+    if report.signature:
+        if session is None or not session.get("device_dsa_pk"):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="No active PQC session for device signature verification",
+            )
+
+        canonical_target = {
+            "device_id": clean_device_id,
+            "command_seq": report.command_seq,
+            "signature_valid": report.signature_valid,
+            "sequence_valid": report.sequence_valid,
+            "verified_at": report.verified_at,
+            "detail": report.detail,
+        }
+        try:
+            sig_ok = verify_signature(
+                public_key=session["device_dsa_pk"],
+                data=canonical_target,
+                signature=b64_decode(report.signature),
+            )
+        except Exception:
+            sig_ok = False
+
+        if not sig_ok:
+            log_security_event(
+                db=db,
+                event_type="PQC_VERIFICATION_REPORT_TAMPERED",
+                severity="CRITICAL",
+                actor=clean_device_id,
+                details=f"Invalid ML-DSA-65 signature on control verification report (command_seq={report.command_seq})",
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Invalid ML-DSA-65 signature on verification report",
+            )
+
+    if not report.signature_valid:
+        log_security_event(
+            db=db,
+            event_type="PQC_DOWNLINK_SIG_INVALID",
+            severity="CRITICAL",
+            actor=clean_device_id,
+            details=report.detail or f"Gateway failed ML-DSA-65 verification for command_seq={report.command_seq}",
+        )
+        ws_manager.broadcast_sync(
+            {
+                "type": "security_alert",
+                "data": {
+                    "severity": "CRITICAL",
+                    "event": "PQC_DOWNLINK_SIG_INVALID",
+                    "device_id": clean_device_id,
+                    "command_seq": report.command_seq,
+                    "message": report.detail or "Gateway failed ML-DSA-65 signature check on control command.",
+                },
+            },
+            allowed_roles={"super_admin", "admin"},
+        )
+    elif not report.sequence_valid:
+        log_security_event(
+            db=db,
+            event_type="PQC_DOWNLINK_SEQ_REJECTED",
+            severity="WARNING",
+            actor=clean_device_id,
+            details=report.detail or f"Gateway rejected command_seq={report.command_seq}",
+        )
+
+    updated_downlink = pqc_trace_store.record_downlink_verification(
+        device_id=clean_device_id,
+        command_seq=report.command_seq,
+        signature_valid=report.signature_valid,
+        sequence_valid=report.sequence_valid,
+        verified_at=report.verified_at,
+        detail=report.detail,
+    )
+
+    ws_manager.broadcast_sync(
+        {
+            "type": "downlink_verification_update",
+            "data": updated_downlink.get("gateway_verification"),
+        },
+        allowed_roles={"super_admin"},
+    )
+
+    return {
+        "status": "recorded",
+        "gateway_verification": updated_downlink.get("gateway_verification"),
+    }
+
+
 @router.get("/public-keys")
 def get_pqc_public_keys():
     """إرجاع مفاتيح السيرفر العامة (ML-KEM-768 و ML-DSA-65) لبدء الـ Handshake"""
@@ -248,6 +352,7 @@ def pqc_handshake(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"PQC Handshake failed: {err}",
         )
+
 
 @router.post(
     "/sensors/readings",

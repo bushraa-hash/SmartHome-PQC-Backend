@@ -67,6 +67,16 @@ class SensorReadingResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class ControlVerificationReport(BaseModel):
+    device_id: str
+    command_seq: int
+    signature_valid: bool
+    sequence_valid: bool = True
+    verified_at: str | None = None
+    detail: str | None = None
+    signature: str | None = None
+
+
 class UserRegister(BaseModel):
     full_name: str = Field(min_length=2, max_length=150)
     email: EmailStr
@@ -94,7 +104,7 @@ class AdminCreateUser(BaseModel):
     def validate_role(cls, value):
         allowed_roles = {"super_admin", "admin", "normal_user"}
         if value not in allowed_roles:
-             raise ValueError("Role must be 'super_admin', 'admin', or 'normal_user'")
+            raise ValueError("Role must be 'super_admin', 'admin', or 'normal_user'")
         return value
 
 
@@ -126,9 +136,18 @@ class UserResponse(BaseModel):
     last_login_at: datetime | None = None
     session_expires_at: datetime | None = None
 
-    @field_serializer("requested_at", "approved_at", "rejected_at", "disabled_at", "reactivated_at", "last_login_at", "session_expires_at")
+    @field_serializer(
+        "requested_at",
+        "approved_at",
+        "rejected_at",
+        "disabled_at",
+        "reactivated_at",
+        "last_login_at",
+        "session_expires_at",
+    )
     def serialize_lifecycle_dates(self, value: datetime | None) -> str | None:
         return _format_utc_z(value) if value is not None else None
+
 
 class TokenResponse(BaseModel):
     access_token: str
@@ -145,7 +164,6 @@ class RoleUpdate(BaseModel):
         if value not in allowed_roles:
             raise ValueError("Role must be 'super_admin', 'admin', or 'normal_user'")
         return value
-        
 
 
 class ApproveUser(BaseModel):
